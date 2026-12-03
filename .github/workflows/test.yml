@@ -31,7 +31,7 @@ jobs:
 
       - uses: DeterminateSystems/nix-installer-action@main
 
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: ananthb
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -70,7 +70,7 @@ jobs:
       # the wasm build behaves identically to the local devShell.
       - uses: DeterminateSystems/nix-installer-action@main
 
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: ananthb
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -137,7 +137,7 @@ jobs:
       # runs the tests is the one pinned in flake.lock.
       - uses: DeterminateSystems/nix-installer-action@main
 
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: ananthb
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -188,7 +188,7 @@ jobs:
 
       - uses: DeterminateSystems/nix-installer-action@main
 
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: ananthb
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
