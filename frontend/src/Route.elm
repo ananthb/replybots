@@ -18,6 +18,7 @@ type Route
     | Demo
     | Terms
     | Privacy
+    | DataDeletion
     | Login
     | Wizard
     | Dashboard
@@ -36,6 +37,7 @@ parser =
         , Parser.map Demo (s "demo")
         , Parser.map Terms (s "terms")
         , Parser.map Privacy (s "privacy")
+        , Parser.map DataDeletion (s "data-deletion")
         , Parser.map Login (s "login")
         , Parser.map Wizard (s "wizard")
         , Parser.map DashboardBots (s "dashboard" </> s "bots")
@@ -66,6 +68,9 @@ toPath route =
 
         Privacy ->
             "/privacy"
+
+        DataDeletion ->
+            "/data-deletion"
 
         Login ->
             "/login"

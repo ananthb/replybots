@@ -158,6 +158,7 @@ test.describe('routing', () => {
     ['/demo', 'Live demo'],
     ['/terms', 'Terms of Service'],
     ['/privacy', 'Privacy Policy'],
+    ['/data-deletion', 'Data Deletion'],
     ['/login', 'Sign in to replybots'],
   ];
 

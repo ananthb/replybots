@@ -602,6 +602,9 @@ title route =
         Route.Privacy ->
             "Privacy Policy — replybots"
 
+        Route.DataDeletion ->
+            "Data Deletion — replybots"
+
         Route.Login ->
             "Sign in — replybots"
 
@@ -631,6 +634,9 @@ content model =
 
         Route.Privacy ->
             Static.privacy
+
+        Route.DataDeletion ->
+            Static.dataDeletion
 
         Route.Login ->
             loginHtml

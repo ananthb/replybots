@@ -20,7 +20,7 @@ import { test, expect } from './_helpers/fixtures';
  */
 
 /** Worker-rendered: these routes are not prerendered, so the Worker answers. */
-const WORKER_PAGES = ['/wizard', '/dashboard'];
+const WORKER_PAGES = ['/wizard', '/dashboard', '/data-deletion'];
 
 /** Prerendered static files, served without the Worker running. */
 const STATIC_PAGES = ['/', '/demo', '/terms', '/privacy'];

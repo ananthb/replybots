@@ -65,6 +65,7 @@ Handled by `is_app_route` in `src/lib.rs` (plus `/wizard/*`):
 - `/demo`
 - `/terms`
 - `/privacy`
+- `/data-deletion`
 - `/login`
 - `/wizard`
 - `/dashboard`

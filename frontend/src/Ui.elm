@@ -265,6 +265,7 @@ footer =
             [ li [] [ a [ Route.href Route.Demo ] [ text "Demo" ] ]
             , li [] [ a [ Route.href Route.Terms ] [ text "Terms" ] ]
             , li [] [ a [ Route.href Route.Privacy ] [ text "Privacy" ] ]
+            , li [] [ a [ Route.href Route.DataDeletion ] [ text "Data Deletion" ] ]
             , li [] [ a [ href "https://replybots.dev" ] [ text "Docs" ] ]
             , li [] [ a [ href "https://github.com/ananthb/replybots" ] [ text "Source (AGPL-3.0)" ] ]
             ]
