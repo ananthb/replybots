@@ -119,6 +119,7 @@ fn is_app_route(path: &str) -> bool {
             | "/demo"
             | "/terms"
             | "/privacy"
+            | "/data-deletion"
             | "/login"
             | "/wizard"
             | "/dashboard"
@@ -141,13 +142,14 @@ async fn handle_request(req: Request, env: Env, ctx: &Context) -> Result<Respons
     match path {
         "/robots.txt" => {
             let body = format!(
-                "User-agent: *\nAllow: /\nAllow: /demo\nAllow: /terms\nAllow: /privacy\nDisallow: /api\nDisallow: /dashboard\nDisallow: /wizard\nDisallow: /auth\nDisallow: /webhook\nDisallow: /whatsapp\n\nSitemap: {req_base}/sitemap.txt\n"
+                "User-agent: *\nAllow: /\nAllow: /demo\nAllow: /terms\nAllow: /privacy\nAllow: /data-deletion\nDisallow: /api\nDisallow: /dashboard\nDisallow: /wizard\nDisallow: /auth\nDisallow: /webhook\nDisallow: /whatsapp\n\nSitemap: {req_base}/sitemap.txt\n"
             );
             return serve_text(&body, "text/plain");
         }
         "/sitemap.txt" => {
-            let body =
-                format!("{req_base}/\n{req_base}/demo\n{req_base}/terms\n{req_base}/privacy\n");
+            let body = format!(
+                "{req_base}/\n{req_base}/demo\n{req_base}/terms\n{req_base}/privacy\n{req_base}/data-deletion\n"
+            );
             return serve_text(&body, "text/plain");
         }
         "/logo.svg" => return serve_text(LOGO_SVG, "image/svg+xml"),
@@ -201,7 +203,7 @@ async fn handle_request(req: Request, env: Env, ctx: &Context) -> Result<Respons
         return api::handle(req, env, path).await;
     }
 
-    if path == "/data-deletion" {
+    if path == "/data-deletion" && method != Method::Get && method != Method::Head {
         return handlers::handle_data_deletion(req, env, method).await;
     }
 
