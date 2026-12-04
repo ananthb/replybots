@@ -19,14 +19,15 @@ pub async fn process_inbound(msg: &InboundMessage, env: &Env) -> Result<()> {
         console_log!("Failed to log inbound message: {:?}", e);
     }
 
-    let wait = get_channel_reply_config(&db, &msg.channel, &msg.channel_account_id)
+    let wait_ms = get_channel_reply_config(&db, &msg.channel, &msg.channel_account_id)
         .await?
-        .map(|c| c.wait_seconds)
+        .filter(|c| c.enabled)
+        .map(|_| wait_seconds_to_ms(default_wait_seconds()))
         .unwrap_or(0);
 
-    if wait == 0 {
+    if wait_ms == 0 {
         process_inbound_immediate(msg, env).await?;
-    } else if let Err(e) = buffer_and_flush(&db, env, msg, wait).await {
+    } else if let Err(e) = buffer_and_flush(&db, env, msg, wait_ms).await {
         console_log!("burst buffer failed, falling back to immediate: {:?}", e);
         process_inbound_immediate(msg, env).await?;
     }
@@ -40,8 +41,17 @@ pub async fn process_inbound_immediate(msg: &InboundMessage, env: &Env) -> Resul
     handle_auto_reply(msg, &db, env).await
 }
 
-async fn sleep_seconds(wait_seconds: u32) {
-    let ms = (wait_seconds.max(1) as i32) * 1000;
+fn wait_seconds_to_ms(wait_seconds: f64) -> u64 {
+    if !wait_seconds.is_finite() || wait_seconds <= 0.0 {
+        return 0;
+    }
+    (wait_seconds.clamp(0.0, MAX_WAIT_SECONDS) * 1000.0).round() as u64
+}
+
+async fn sleep_ms(ms: u64) {
+    if ms == 0 {
+        return;
+    }
     let promise = js_sys::Promise::new(&mut |resolve, _reject| {
         let global = js_sys::global();
         if let Ok(set_timeout_val) = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
@@ -55,11 +65,61 @@ async fn sleep_seconds(wait_seconds: u32) {
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchAction {
+    /// First pending message in the burst (leader): wait `wait_ms`, then drain & flush.
+    SleepThenFlush(u64),
+    /// Follower arrived within the leader's window: exit and let the leader flush.
+    LetLeaderFlush,
+    /// Follower arrived at/after the max wait window from the first message: flush immediately.
+    FlushImmediately,
+}
+
+fn decide_batch_action(
+    row_id: &str,
+    created_at_ms: i64,
+    earliest_id: &str,
+    earliest_created_at_ms: i64,
+    wait_ms: u64,
+) -> BatchAction {
+    if earliest_id == row_id {
+        return BatchAction::SleepThenFlush(wait_ms);
+    }
+    let elapsed_ms = created_at_ms.saturating_sub(earliest_created_at_ms).max(0) as u64;
+    if elapsed_ms < wait_ms {
+        BatchAction::LetLeaderFlush
+    } else {
+        BatchAction::FlushImmediately
+    }
+}
+
+fn sort_and_parse_pending_rows(rows: Vec<serde_json::Value>) -> Vec<InboundMessage> {
+    let mut keyed: Vec<(i64, String, InboundMessage)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let created_at_ms = row
+            .get("created_at_ms")
+            .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+            .unwrap_or(0);
+        let id = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(json_str) = row.get("message_json").and_then(|v| v.as_str()) {
+            if let Ok(m) = serde_json::from_str::<InboundMessage>(json_str) {
+                keyed.push((created_at_ms, id, m));
+            }
+        }
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    keyed.into_iter().map(|(_, _, m)| m).collect()
+}
+
 async fn buffer_and_flush(
     db: &D1Database,
     env: &Env,
     msg: &InboundMessage,
-    wait_seconds: u32,
+    wait_ms: u64,
 ) -> Result<()> {
     let row_id = generate_id();
     let batch_key = format!(
@@ -84,59 +144,60 @@ async fn buffer_and_flush(
     .run()
     .await?;
 
-    sleep_seconds(wait_seconds).await;
-
-    let latest = db
+    let earliest = db
         .prepare(
-            "SELECT id FROM pending_inbound
+            "SELECT id, created_at_ms FROM pending_inbound
              WHERE batch_key = ?
-             ORDER BY created_at_ms DESC, id DESC
+             ORDER BY created_at_ms ASC, id ASC
              LIMIT 1",
         )
         .bind(&[batch_key.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?;
 
-    let latest_id = latest
-        .as_ref()
-        .and_then(|r| r.get("id"))
+    let Some(earliest_row) = earliest else {
+        // Another flusher already drained this batch before our SELECT.
+        return Ok(());
+    };
+    let earliest_id = earliest_row
+        .get("id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if latest_id != row_id {
-        return Ok(());
+    let earliest_created_at_ms = earliest_row
+        .get("created_at_ms")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(created_at_ms);
+
+    match decide_batch_action(
+        &row_id,
+        created_at_ms,
+        earliest_id,
+        earliest_created_at_ms,
+        wait_ms,
+    ) {
+        BatchAction::SleepThenFlush(ms) => {
+            sleep_ms(ms).await;
+        }
+        BatchAction::LetLeaderFlush => {
+            return Ok(());
+        }
+        BatchAction::FlushImmediately => {}
     }
 
+    // Atomically delete and claim all pending rows for this batch so two racing
+    // flushers can never both reply to the same messages.
     let rows = db
         .prepare(
-            "SELECT id, message_json FROM pending_inbound
+            "DELETE FROM pending_inbound
              WHERE batch_key = ?
-             ORDER BY created_at_ms ASC, id ASC",
+             RETURNING id, message_json, created_at_ms",
         )
         .bind(&[batch_key.as_str().into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
 
-    if rows.is_empty() {
-        return Ok(());
-    }
-
-    let mut pending: Vec<InboundMessage> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        if let Some(id) = row.get("id").and_then(|v| v.as_str()) {
-            let _ = db
-                .prepare("DELETE FROM pending_inbound WHERE id = ?")
-                .bind(&[id.into()])?
-                .run()
-                .await;
-        }
-        if let Some(json_str) = row.get("message_json").and_then(|v| v.as_str()) {
-            if let Ok(m) = serde_json::from_str::<InboundMessage>(json_str) {
-                pending.push(m);
-            }
-        }
-    }
-
+    let pending = sort_and_parse_pending_rows(rows);
     let Some(synth) = merge_inbound_batch(&pending) else {
         return Ok(());
     };
@@ -506,7 +567,7 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
     .await
     .unwrap_or(false)
     {
-        sleep_seconds(1).await;
+        sleep_ms(1000).await;
     }
 
     if let Err(e) = channel::send_reply(env, msg, &reply, config.access_token.as_deref()).await {
@@ -746,5 +807,105 @@ mod history_tests {
         assert_eq!(merged.sender_name.as_deref(), Some("Alice"));
         assert_eq!(merged.body, "Hello\nAre you open?");
         assert_eq!(merged.raw_metadata, serde_json::json!({"seq": 2}));
+    }
+
+    #[test]
+    fn wait_seconds_to_ms_handles_fractional_zero_and_bounds() {
+        assert_eq!(wait_seconds_to_ms(0.0), 0);
+        assert_eq!(wait_seconds_to_ms(-1.0), 0);
+        assert_eq!(wait_seconds_to_ms(f64::NAN), 0);
+        assert_eq!(wait_seconds_to_ms(f64::INFINITY), 0);
+        assert_eq!(wait_seconds_to_ms(1.5), 1500);
+        assert_eq!(wait_seconds_to_ms(0.25), 250);
+        assert_eq!(wait_seconds_to_ms(30.0), 30_000);
+        assert_eq!(wait_seconds_to_ms(99.0), 30_000);
+    }
+
+    #[test]
+    fn decide_batch_action_leader_sleeps_then_flushes() {
+        assert_eq!(
+            decide_batch_action("row-1", 10_000, "row-1", 10_000, 1500),
+            BatchAction::SleepThenFlush(1500)
+        );
+    }
+
+    #[test]
+    fn decide_batch_action_follower_within_window_lets_leader_flush() {
+        assert_eq!(
+            decide_batch_action("row-2", 10_400, "row-1", 10_000, 1500),
+            BatchAction::LetLeaderFlush
+        );
+        assert_eq!(
+            decide_batch_action("row-2", 11_499, "row-1", 10_000, 1500),
+            BatchAction::LetLeaderFlush
+        );
+        // Same timestamp tie-break or minor clock skew still defers to leader.
+        assert_eq!(
+            decide_batch_action("row-2", 10_000, "row-1", 10_000, 1500),
+            BatchAction::LetLeaderFlush
+        );
+        assert_eq!(
+            decide_batch_action("row-2", 9_950, "row-1", 10_000, 1500),
+            BatchAction::LetLeaderFlush
+        );
+    }
+
+    #[test]
+    fn decide_batch_action_follower_at_or_beyond_max_wait_flushes_immediately() {
+        assert_eq!(
+            decide_batch_action("row-2", 11_500, "row-1", 10_000, 1500),
+            BatchAction::FlushImmediately
+        );
+        assert_eq!(
+            decide_batch_action("row-3", 12_200, "row-1", 10_000, 1500),
+            BatchAction::FlushImmediately
+        );
+    }
+
+    #[test]
+    fn sort_and_parse_pending_rows_orders_by_created_at_then_id() {
+        let mk_msg = |id: &str, body: &str| {
+            serde_json::to_string(&InboundMessage {
+                id: id.into(),
+                channel: Channel::WhatsApp,
+                sender: "cust-1".into(),
+                sender_name: None,
+                recipient: "phone-1".into(),
+                reply_to: "cust-1".into(),
+                body: body.into(),
+                has_attachment: false,
+                tenant_id: "t-1".into(),
+                channel_account_id: "wa-1".into(),
+                raw_metadata: serde_json::json!({}),
+            })
+            .unwrap()
+        };
+
+        let rows = vec![
+            serde_json::json!({
+                "id": "r-c",
+                "created_at_ms": 1002,
+                "message_json": mk_msg("m3", "third")
+            }),
+            serde_json::json!({
+                "id": "r-b",
+                "created_at_ms": 1000,
+                "message_json": mk_msg("m2", "second-same-ms")
+            }),
+            serde_json::json!({
+                "id": "r-a",
+                "created_at_ms": 1000,
+                "message_json": mk_msg("m1", "first")
+            }),
+            serde_json::json!({
+                "id": "r-bad",
+                "created_at_ms": 1001,
+                "message_json": "not-json"
+            }),
+        ];
+
+        let parsed = sort_and_parse_pending_rows(rows);
+        let bodies: Vec<&str> = parsed.iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(bodies, vec!["first", "second-same-ms", "third"]);
     }
 }

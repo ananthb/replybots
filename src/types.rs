@@ -143,10 +143,10 @@ pub struct ReplyConfig {
     /// Optional list of static rules checked before falling back to AI generation.
     #[serde(default)]
     pub rules: Vec<StaticRule>,
-    /// Seconds to wait after the latest inbound message before replying.
+    /// Maximum seconds to wait from the first inbound message before replying to a burst.
     /// 0 = reply immediately (no buffering).
     #[serde(default = "default_wait_seconds")]
-    pub wait_seconds: u32,
+    pub wait_seconds: f64,
     /// Per-account Meta OAuth access token obtained during WhatsApp signup.
     /// Stored inside `reply_json` in D1 and never exposed in `ReplyView`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,8 +210,20 @@ pub fn static_rules_safety_text(bot_prompt: &str, rules: &[StaticRule]) -> Strin
     parts.join("\n")
 }
 
-pub fn default_wait_seconds() -> u32 {
-    2
+pub const DEFAULT_WAIT_SECONDS: f64 = 1.5;
+pub const MAX_WAIT_SECONDS: f64 = 30.0;
+
+pub fn default_wait_seconds() -> f64 {
+    DEFAULT_WAIT_SECONDS
+}
+
+/// Clamp a user-supplied burst wait window to `[0.0, 30.0]` seconds, rounded to
+/// 0.1s (100ms) precision. Non-finite values fall back to `default_wait_seconds()`.
+pub fn normalize_wait_seconds(value: f64) -> f64 {
+    if !value.is_finite() {
+        return default_wait_seconds();
+    }
+    (value.clamp(0.0, MAX_WAIT_SECONDS) * 10.0).round() / 10.0
 }
 
 /// Legacy response mode enum retained only for migrating older D1 rows.
@@ -583,7 +595,7 @@ pub struct OnboardingState {
     #[serde(default)]
     pub profile_safety: SafetyState,
     #[serde(default = "default_wait_seconds")]
-    pub default_wait_seconds: u32,
+    pub default_wait_seconds: f64,
     #[serde(default)]
     pub completed: bool,
 }
@@ -682,9 +694,20 @@ mod tests {
     }
 
     #[test]
-    fn reply_config_default_wait_seconds_is_two() {
-        assert_eq!(ReplyConfig::default().wait_seconds, 2);
-        assert_eq!(default_wait_seconds(), 2);
+    fn reply_config_default_wait_seconds_is_one_point_five() {
+        assert_eq!(ReplyConfig::default().wait_seconds, 1.5);
+        assert_eq!(default_wait_seconds(), 1.5);
+    }
+
+    #[test]
+    fn normalize_wait_seconds_clamps_rounds_and_handles_non_finite() {
+        assert_eq!(normalize_wait_seconds(-5.0), 0.0);
+        assert_eq!(normalize_wait_seconds(0.0), 0.0);
+        assert_eq!(normalize_wait_seconds(1.5), 1.5);
+        assert_eq!(normalize_wait_seconds(1.26), 1.3);
+        assert_eq!(normalize_wait_seconds(45.0), 30.0);
+        assert_eq!(normalize_wait_seconds(f64::NAN), 1.5);
+        assert_eq!(normalize_wait_seconds(f64::INFINITY), 1.5);
     }
 
     #[test]
@@ -693,9 +716,17 @@ mod tests {
         let parsed: ReplyConfig = serde_json::from_str(legacy).unwrap();
         assert!(parsed.enabled);
         assert_eq!(parsed.response, Some(ReplyResponse::Ai));
-        assert_eq!(parsed.wait_seconds, 3);
+        assert_eq!(parsed.wait_seconds, 3.0);
         assert_eq!(parsed.bot_prompt, crate::prompt::DEFAULT_BOT_PROMPT);
         assert!(parsed.effective_rules().is_empty());
+
+        let fractional = r#"{"enabled":true,"wait_seconds":1.5}"#;
+        let parsed_frac: ReplyConfig = serde_json::from_str(fractional).unwrap();
+        assert_eq!(parsed_frac.wait_seconds, 1.5);
+
+        let zero = r#"{"enabled":true,"wait_seconds":0}"#;
+        let parsed_zero: ReplyConfig = serde_json::from_str(zero).unwrap();
+        assert_eq!(parsed_zero.wait_seconds, 0.0);
     }
 
     #[test]
