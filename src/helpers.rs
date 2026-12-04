@@ -16,8 +16,7 @@ pub fn generate_id() -> String {
 /// Generate a secure token
 pub fn generate_token() -> Result<String> {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes)
-        .map_err(|e| Error::from(format!("getrandom failed: {}", e)))?;
+    getrandom::fill(&mut bytes).map_err(|e| Error::from(format!("getrandom failed: {}", e)))?;
     Ok(bytes.iter().map(|b| format!("{:02x}", b)).collect())
 }
 
