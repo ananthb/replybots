@@ -455,6 +455,12 @@ pub struct HandoffState {
     pub notified: bool,
     #[serde(default)]
     pub holding_replies_sent: u32,
+    #[serde(default)]
+    pub customer_phone: Option<String>,
+    #[serde(default)]
+    pub customer_name: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// Per-tenant overrides for the conversation timing knobs.
@@ -873,5 +879,32 @@ mod tests {
         assert_eq!(back.messages.len(), 2);
         assert_eq!(back.messages[0].role, ConversationRole::User);
         assert_eq!(back.messages[1].role, ConversationRole::Assistant);
+    }
+
+    #[test]
+    fn handoff_state_deserializes_legacy_and_enriched_json() {
+        let legacy =
+            r#"{"signaled_at":"2026-12-01T10:00:00Z","notified":true,"holding_replies_sent":1}"#;
+        let parsed: HandoffState = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.signaled_at, "2026-12-01T10:00:00Z");
+        assert!(parsed.notified);
+        assert_eq!(parsed.holding_replies_sent, 1);
+        assert_eq!(parsed.customer_phone, None);
+        assert_eq!(parsed.customer_name, None);
+        assert_eq!(parsed.reason, None);
+
+        let enriched = HandoffState {
+            signaled_at: "2026-12-04T12:00:00Z".to_string(),
+            notified: true,
+            holding_replies_sent: 2,
+            customer_phone: Some("+919820012345".to_string()),
+            customer_name: Some("Asha".to_string()),
+            reason: Some("money_word".to_string()),
+        };
+        let encoded = serde_json::to_string(&enriched).unwrap();
+        let back: HandoffState = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(back.customer_phone.as_deref(), Some("+919820012345"));
+        assert_eq!(back.customer_name.as_deref(), Some("Asha"));
+        assert_eq!(back.reason.as_deref(), Some("money_word"));
     }
 }

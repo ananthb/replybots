@@ -718,6 +718,229 @@ pub async fn save_conversation_session(
     Ok(())
 }
 
+/// Per-number activity counters derived from `conversation_sessions` and `messages`.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountStats {
+    pub active_sessions: u64,
+    pub credits_used: u64,
+    pub pending_handovers: u64,
+}
+
+fn json_u64(row: &serde_json::Value, key: &str) -> u64 {
+    row.get(key)
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_i64().map(|n| n.max(0) as u64))
+                .or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
+        })
+        .unwrap_or(0)
+}
+
+pub async fn get_account_stats(
+    db: &D1Database,
+    tenant_id: &str,
+    channel: &Channel,
+    channel_account_id: &str,
+) -> Result<AccountStats> {
+    let prefix = channel_account_session_prefix(tenant_id, channel, channel_account_id);
+    let now = now_epoch_secs();
+    let sess_row = db
+        .prepare(
+            "SELECT
+               COUNT(*) AS active_sessions,
+               COALESCE(SUM(CASE WHEN json_extract(session_json, '$.handoff') IS NOT NULL THEN 1 ELSE 0 END), 0) AS pending_handovers
+             FROM conversation_sessions
+             WHERE session_key LIKE ? AND expires_at > ?",
+        )
+        .bind(&[prefix.as_str().into(), JsValue::from(now as f64)])?
+        .first::<serde_json::Value>(None)
+        .await?;
+
+    let (active_sessions, pending_handovers) = match sess_row.as_ref() {
+        Some(r) => (
+            json_u64(r, "active_sessions"),
+            json_u64(r, "pending_handovers"),
+        ),
+        None => (0, 0),
+    };
+
+    let msg_row = db
+        .prepare(
+            "SELECT COUNT(*) AS credits_used
+             FROM messages
+             WHERE tenant_id = ?
+               AND channel = ?
+               AND channel_account_id = ?
+               AND direction = 'outbound'
+               AND action_taken = 'auto_reply'",
+        )
+        .bind(&[
+            tenant_id.into(),
+            channel.as_str().into(),
+            channel_account_id.into(),
+        ])?
+        .first::<serde_json::Value>(None)
+        .await?;
+
+    let credits_used = msg_row
+        .as_ref()
+        .map(|r| json_u64(r, "credits_used"))
+        .unwrap_or(0);
+
+    Ok(AccountStats {
+        active_sessions,
+        credits_used,
+        pending_handovers,
+    })
+}
+
+/// Extract `(account_id, key_hash)` from a WhatsApp conversation session key
+/// belonging to `tenant_id`.
+pub fn parse_whatsapp_session_key<'a>(
+    session_key: &'a str,
+    tenant_id: &str,
+) -> Option<(&'a str, &'a str)> {
+    let prefix = format!("convsession:{tenant_id}:whatsapp:");
+    let rest = session_key.strip_prefix(&prefix)?;
+    let (account_id, key_hash) = rest.split_once(':')?;
+    if account_id.is_empty() || key_hash.is_empty() || key_hash.contains(':') {
+        return None;
+    }
+    Some((account_id, key_hash))
+}
+
+/// Metadata-only handover record loaded from `conversation_sessions`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingHandoverRecord {
+    pub id: String,
+    pub account_id: String,
+    pub customer_phone: Option<String>,
+    pub customer_name: Option<String>,
+    pub signaled_at: String,
+    pub holding_replies_sent: u32,
+    pub reason: Option<String>,
+}
+
+pub async fn get_inbound_sender_for_conversation(
+    db: &D1Database,
+    tenant_id: &str,
+    conversation_id: &str,
+) -> Result<Option<String>> {
+    if conversation_id.is_empty() {
+        return Ok(None);
+    }
+    let row = db
+        .prepare(
+            "SELECT sender FROM messages
+             WHERE tenant_id = ? AND conversation_id = ? AND direction = 'inbound'
+             LIMIT 1",
+        )
+        .bind(&[tenant_id.into(), conversation_id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    Ok(row.and_then(|r| {
+        r.get("sender")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    }))
+}
+
+pub async fn list_pending_handovers(
+    db: &D1Database,
+    tenant_id: &str,
+) -> Result<Vec<PendingHandoverRecord>> {
+    let prefix = format!("convsession:{tenant_id}:whatsapp:%");
+    let now = now_epoch_secs();
+    let rows = db
+        .prepare(
+            "SELECT session_key, session_json
+             FROM conversation_sessions
+             WHERE session_key LIKE ?
+               AND expires_at > ?
+               AND json_extract(session_json, '$.handoff') IS NOT NULL",
+        )
+        .bind(&[prefix.as_str().into(), JsValue::from(now as f64)])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+
+    let mut records = Vec::new();
+    for row in rows {
+        let Some(session_key) = row.get("session_key").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some((account_id, key_hash)) = parse_whatsapp_session_key(session_key, tenant_id)
+        else {
+            continue;
+        };
+        let Some(json_str) = row.get("session_json").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Ok(session) = serde_json::from_str::<Session>(json_str) else {
+            continue;
+        };
+        let Some(handoff) = session.handoff else {
+            continue;
+        };
+
+        let id = if !session.conversation_id.is_empty() {
+            session.conversation_id.clone()
+        } else {
+            key_hash.to_string()
+        };
+
+        let customer_phone = match handoff.customer_phone {
+            Some(phone) if !phone.trim().is_empty() => Some(phone),
+            _ => get_inbound_sender_for_conversation(db, tenant_id, &session.conversation_id)
+                .await
+                .unwrap_or(None),
+        };
+
+        records.push(PendingHandoverRecord {
+            id,
+            account_id: account_id.to_string(),
+            customer_phone,
+            customer_name: handoff.customer_name,
+            signaled_at: handoff.signaled_at,
+            holding_replies_sent: handoff.holding_replies_sent,
+            reason: handoff.reason,
+        });
+    }
+
+    records.sort_by(|a, b| b.signaled_at.cmp(&a.signaled_at));
+    Ok(records)
+}
+
+fn handover_resolve_patterns(tenant_id: &str, handover_id: &str) -> (String, String) {
+    (
+        format!("convsession:{tenant_id}:whatsapp:%"),
+        format!("convsession:{tenant_id}:whatsapp:%:{handover_id}"),
+    )
+}
+
+/// Clear a pending handover by deleting its `conversation_sessions` row so the
+/// bot resumes normal replies immediately.
+pub async fn resolve_handover(db: &D1Database, tenant_id: &str, handover_id: &str) -> Result<()> {
+    let (tenant_prefix, key_suffix_pattern) = handover_resolve_patterns(tenant_id, handover_id);
+    db.prepare(
+        "DELETE FROM conversation_sessions
+         WHERE session_key LIKE ?
+           AND (
+             json_extract(session_json, '$.conversation_id') = ?
+             OR session_key LIKE ?
+           )",
+    )
+    .bind(&[
+        tenant_prefix.as_str().into(),
+        handover_id.into(),
+        key_suffix_pattern.as_str().into(),
+    ])?
+    .run()
+    .await?;
+    Ok(())
+}
+
 // ============================================================================
 // Onboarding State (D1)
 // ============================================================================
@@ -886,5 +1109,38 @@ mod tests {
         // Different tenant with same account id must NOT match.
         let other_tenant = conversation_session_key("t-2", &Channel::WhatsApp, "wa-1", "cust-42");
         assert!(!other_tenant.starts_with(lit));
+    }
+
+    #[test]
+    fn parse_whatsapp_session_key_extracts_account_and_hash_for_tenant() {
+        let key = conversation_session_key("t-1", &Channel::WhatsApp, "wa-99", "919820012345");
+        let parsed = parse_whatsapp_session_key(&key, "t-1");
+        assert!(parsed.is_some());
+        let (acc, hash) = parsed.unwrap();
+        assert_eq!(acc, "wa-99");
+        assert_eq!(hash.len(), 64);
+
+        // Wrong tenant is rejected.
+        assert_eq!(parse_whatsapp_session_key(&key, "t-2"), None);
+        // Malformed keys are rejected.
+        assert_eq!(
+            parse_whatsapp_session_key("convsession:t-1:whatsapp:", "t-1"),
+            None
+        );
+        assert_eq!(
+            parse_whatsapp_session_key("convsession:t-1:whatsapp:wa-1:", "t-1"),
+            None
+        );
+        assert_eq!(
+            parse_whatsapp_session_key("convsession:t-1:whatsapp:wa-1:a:b", "t-1"),
+            None
+        );
+    }
+
+    #[test]
+    fn handover_resolve_patterns_scope_to_tenant() {
+        let (prefix, suffix) = handover_resolve_patterns("t-1", "conv-123");
+        assert_eq!(prefix, "convsession:t-1:whatsapp:%");
+        assert_eq!(suffix, "convsession:t-1:whatsapp:%:conv-123");
     }
 }

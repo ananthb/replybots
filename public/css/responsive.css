@@ -129,6 +129,8 @@
   .wizard-actions .btn { width: 100%; margin-left: 0; }
   .card-actions .btn { width: 100%; }
   .connected-item .pill { margin-left: 0; }
+  .bot-stats { grid-template-columns: 1fr; }
+  .handovers-notify-bar .btn { width: 100%; }
 }
 
 @media (max-width:400px) {

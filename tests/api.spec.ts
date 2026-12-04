@@ -17,6 +17,7 @@ const PROTECTED_GETS = [
   '/api/session',
   '/api/wizard',
   '/api/whatsapp',
+  '/api/whatsapp/handovers',
   '/api/billing',
   '/api/settings',
 ];
@@ -145,6 +146,7 @@ test.describe('request header', () => {
     ['POST', '/api/wizard/complete'],
     ['PUT', '/api/whatsapp/wa-1'],
     ['DELETE', '/api/whatsapp/wa-1'],
+    ['POST', '/api/whatsapp/handovers/conv-1/resolve'],
     ['POST', '/api/billing/checkout'],
     ['DELETE', '/api/session'],
     ['DELETE', '/api/account'],
@@ -521,5 +523,24 @@ test.describe('webhooks and cut routes', () => {
       const resp = await request.post(path, { data: {} });
       expect(resp.status(), `POST ${path} should be 404`).toBe(404);
     }
+  });
+
+  test('authenticated handovers list and resolve endpoints return expected JSON shape', async ({
+    request,
+  }) => {
+    await devLogin(request, `api-handovers-${Date.now()}@local.test`);
+
+    const listResp = await request.get('/api/whatsapp/handovers');
+    expect(listResp.status()).toBe(200);
+    const listBody = await listResp.json();
+    expect(Array.isArray(listBody.handovers)).toBe(true);
+    expect(listBody.handovers).toEqual([]);
+
+    const resolveResp = await request.post('/api/whatsapp/handovers/nonexistent-conv/resolve', {
+      data: {},
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(resolveResp.status()).toBe(200);
+    expect(await resolveResp.json()).toEqual({ ok: true });
   });
 });

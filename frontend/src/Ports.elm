@@ -3,9 +3,12 @@ port module Ports exposing
     , PaymentOutcome
     , decodeMetaSignupOutcome
     , metaSignupOutcome
+    , notificationPermissionChanged
     , openCheckout
     , openMetaSignup
     , paymentOutcome
+    , requestNotificationPermission
+    , showBrowserNotification
     )
 
 {-| The only JavaScript this app talks to.
@@ -62,6 +65,17 @@ port openMetaSignup : { appId : String, configId : String, state : String } -> C
 
 
 port metaSignupOutcome : (E.Value -> msg) -> Sub msg
+
+
+{-| Browser notifications for incoming customer handovers.
+-}
+port requestNotificationPermission : () -> Cmd msg
+
+
+port notificationPermissionChanged : (String -> msg) -> Sub msg
+
+
+port showBrowserNotification : { title : String, body : String, tag : String, url : String } -> Cmd msg
 
 
 type MetaSignupOutcome

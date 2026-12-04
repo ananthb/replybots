@@ -10,7 +10,7 @@ confusing part).
 import Html
 import Html.Attributes
 import Url exposing (Url)
-import Url.Parser as Parser exposing ((</>), Parser, oneOf, s, top)
+import Url.Parser as Parser exposing ((</>), Parser, oneOf, s, string, top)
 
 
 type Route
@@ -25,6 +25,8 @@ type Route
       -- Sub-pages of the signed-in app. Kept as distinct routes rather than
       -- tab state so they're linkable and the back button works.
     | DashboardBots
+    | DashboardBotEdit String
+    | DashboardHandovers
     | DashboardBilling
     | DashboardSettings
     | NotFound
@@ -40,8 +42,10 @@ parser =
         , Parser.map DataDeletion (s "data-deletion")
         , Parser.map Login (s "login")
         , Parser.map Wizard (s "wizard")
+        , Parser.map DashboardBotEdit (s "dashboard" </> s "bots" </> string </> s "edit")
         , Parser.map DashboardBots (s "dashboard" </> s "bots")
         , Parser.map DashboardBots (s "dashboard" </> s "channels")
+        , Parser.map DashboardHandovers (s "dashboard" </> s "handovers")
         , Parser.map DashboardBilling (s "dashboard" </> s "credits")
         , Parser.map DashboardBilling (s "dashboard" </> s "billing")
         , Parser.map DashboardSettings (s "dashboard" </> s "settings")
@@ -83,6 +87,12 @@ toPath route =
 
         DashboardBots ->
             "/dashboard/bots"
+
+        DashboardBotEdit id ->
+            "/dashboard/bots/" ++ id ++ "/edit"
+
+        DashboardHandovers ->
+            "/dashboard/handovers"
 
         DashboardBilling ->
             "/dashboard/billing"

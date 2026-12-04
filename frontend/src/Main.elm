@@ -66,6 +66,7 @@ type alias Model =
     , authBusy : Bool
     , authError : Maybe String
     , reducedMotion : Bool
+    , notificationPermission : String
     }
 
 
@@ -83,6 +84,10 @@ init flags url key =
             D.decodeValue (D.field "reducedMotion" D.bool) flags
                 |> Result.withDefault False
 
+        notificationPermission =
+            D.decodeValue (D.field "notificationPermission" D.string) flags
+                |> Result.withDefault "unsupported"
+
         urlErr =
             parseQueryError url.query
     in
@@ -94,6 +99,7 @@ init flags url key =
       , authBusy = False
       , authError = urlErr
       , reducedMotion = reducedMotion
+      , notificationPermission = notificationPermission
       }
     , Api.getBootstrap GotBootstrap
     )
@@ -484,23 +490,29 @@ enterRoute route model =
                         ( { settled | page = WizardPage wizard, authError = Nothing }, Cmd.map WizardMsg cmd )
 
         Route.Dashboard ->
-            dashboardRoute Dashboard.Bots settled
+            dashboardRoute Dashboard.Bots Nothing settled
 
         Route.DashboardBots ->
-            dashboardRoute Dashboard.Bots settled
+            dashboardRoute Dashboard.Bots Nothing settled
+
+        Route.DashboardBotEdit botId ->
+            dashboardRoute Dashboard.Bots (Just botId) settled
+
+        Route.DashboardHandovers ->
+            dashboardRoute Dashboard.Handovers Nothing settled
 
         Route.DashboardBilling ->
-            dashboardRoute Dashboard.Billing settled
+            dashboardRoute Dashboard.Billing Nothing settled
 
         Route.DashboardSettings ->
-            dashboardRoute Dashboard.Settings settled
+            dashboardRoute Dashboard.Settings Nothing settled
 
         _ ->
             ( { settled | page = Stateless }, Cmd.none )
 
 
-dashboardRoute : Dashboard.Tab -> Model -> ( Model, Cmd Msg )
-dashboardRoute tab model =
+dashboardRoute : Dashboard.Tab -> Maybe String -> Model -> ( Model, Cmd Msg )
+dashboardRoute tab maybeEditId model =
     case model.session of
         Nothing ->
             needsSignIn model
@@ -514,14 +526,14 @@ dashboardRoute tab model =
                     DashboardPage existing ->
                         let
                             ( updated, cmd ) =
-                                Dashboard.switchTab tab existing
+                                Dashboard.switchTab tab maybeEditId existing
                         in
                         ( { model | page = DashboardPage updated }, Cmd.map DashboardMsg cmd )
 
                     _ ->
                         let
                             ( dash, cmd ) =
-                                Dashboard.init tab model.authError
+                                Dashboard.init model.key tab maybeEditId model.notificationPermission model.authError
                         in
                         ( { model | page = DashboardPage dash, authError = Nothing }, Cmd.map DashboardMsg cmd )
 
@@ -613,6 +625,12 @@ title route =
 
         Route.NotFound ->
             "Not found — replybots"
+
+        Route.DashboardHandovers ->
+            "Handovers — replybots"
+
+        Route.DashboardBotEdit _ ->
+            "Edit bot — replybots"
 
         _ ->
             "Dashboard — replybots"

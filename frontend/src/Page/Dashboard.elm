@@ -10,6 +10,7 @@ real routes, so they're linkable and the back button works.
 import Api
 import BotEditor
 import Browser.Navigation as Nav
+import Char
 import Format
 import Html exposing (Html, a, div, h1, h2, li, p, section, span, text, ul)
 import Html.Attributes exposing (class, classList)
@@ -18,21 +19,31 @@ import Json.Encode as E
 import Ports
 import RemoteData exposing (RemoteData(..))
 import Route
+import Set exposing (Set)
+import Time
 import Ui
 
 
 type Tab
     = Bots
+    | Handovers
     | Billing
     | Settings
 
 
 type alias Model =
-    { tab : Tab
+    { key : Nav.Key
+    , tab : Tab
     , channels : Api.Data Api.WhatsAppView
+    , handovers : Api.Data (List Api.Handover)
+    , seenHandoverIds : Set String
+    , handoversInitialized : Bool
+    , resolvingHandoverId : Maybe String
+    , notificationPermission : String
     , billing : Api.Data Api.BillingView
     , settings : Api.Data Api.SettingsView
     , settingsForm : SettingsForm
+    , pendingEditId : Maybe String
     , editing : Maybe { id : String, reply : Api.ReplyConfig }
     , verifying : Maybe { id : String, code : String }
     , confirmDisconnect : Maybe String
@@ -93,15 +104,22 @@ maybeIntToString =
     Maybe.map String.fromInt >> Maybe.withDefault ""
 
 
-init : Tab -> Maybe String -> ( Model, Cmd Msg )
-init tab initialError =
+init : Nav.Key -> Tab -> Maybe String -> String -> Maybe String -> ( Model, Cmd Msg )
+init key tab maybeEditId notificationPermission initialError =
     let
         model =
-            { tab = tab
+            { key = key
+            , tab = tab
             , channels = NotAsked
+            , handovers = NotAsked
+            , seenHandoverIds = Set.empty
+            , handoversInitialized = False
+            , resolvingHandoverId = Nothing
+            , notificationPermission = notificationPermission
             , billing = NotAsked
             , settings = NotAsked
             , settingsForm = emptySettingsForm
+            , pendingEditId = maybeEditId
             , editing = Nothing
             , verifying = Nothing
             , confirmDisconnect = Nothing
@@ -117,39 +135,66 @@ init tab initialError =
 
 fetchFor : Tab -> Model -> Cmd Msg
 fetchFor tab model =
-    case tab of
-        Bots ->
-            Cmd.batch
-                [ if RemoteData.isNotAsked model.channels then
-                    Api.getWhatsApp GotChannels
+    let
+        handoversCmd =
+            if tab == Handovers || RemoteData.isNotAsked model.handovers then
+                Api.getHandovers GotHandovers
 
-                  else
-                    Cmd.none
-                , if RemoteData.isNotAsked model.billing then
+            else
+                Cmd.none
+    in
+    Cmd.batch
+        [ handoversCmd
+        , case tab of
+            Bots ->
+                Cmd.batch
+                    [ if RemoteData.isNotAsked model.channels then
+                        Api.getWhatsApp GotChannels
+
+                      else
+                        Cmd.none
+                    , if RemoteData.isNotAsked model.billing then
+                        Api.getBilling GotBilling
+
+                      else
+                        Cmd.none
+                    ]
+
+            Handovers ->
+                Cmd.none
+
+            Billing ->
+                if RemoteData.isNotAsked model.billing then
                     Api.getBilling GotBilling
 
-                  else
+                else
                     Cmd.none
-                ]
 
-        Billing ->
-            if RemoteData.isNotAsked model.billing then
-                Api.getBilling GotBilling
+            Settings ->
+                if RemoteData.isNotAsked model.settings then
+                    Api.getSettings GotSettings
 
-            else
-                Cmd.none
-
-        Settings ->
-            if RemoteData.isNotAsked model.settings then
-                Api.getSettings GotSettings
-
-            else
-                Cmd.none
+                else
+                    Cmd.none
+        ]
 
 
-switchTab : Tab -> Model -> ( Model, Cmd Msg )
-switchTab tab model =
-    update (SwitchedTo tab) model
+switchTab : Tab -> Maybe String -> Model -> ( Model, Cmd Msg )
+switchTab tab maybeEditId model =
+    update (SwitchedTo tab maybeEditId) model
+
+
+resolvePendingEdit : Maybe String -> Api.Data Api.WhatsAppView -> Maybe { id : String, reply : Api.ReplyConfig }
+resolvePendingEdit maybeEditId channels =
+    case ( maybeEditId, channels ) of
+        ( Just targetId, Success { accounts } ) ->
+            accounts
+                |> List.filter (\a -> a.id == targetId)
+                |> List.head
+                |> Maybe.map (\a -> { id = a.id, reply = a.reply })
+
+        _ ->
+            Nothing
 
 
 
@@ -157,9 +202,16 @@ switchTab tab model =
 
 
 type Msg
-    = SwitchedTo Tab
+    = SwitchedTo Tab (Maybe String)
     | GotChannels (Api.Data Api.WhatsAppView)
     | RefreshedChannels (Api.Data Api.WhatsAppView)
+    | GotHandovers (Api.Data (List Api.Handover))
+    | PollHandovers
+    | PolledHandovers (Api.Data (List Api.Handover))
+    | ResolveHandover String
+    | ResolvedHandover String (Api.Data ())
+    | RequestNotificationPermission
+    | NotificationPermissionChanged String
     | StartMetaSignup Api.MetaSignup
     | MetaSignupCame E.Value
     | GotBilling (Api.Data Api.BillingView)
@@ -204,11 +256,41 @@ type Msg
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
-        SwitchedTo tab ->
-            ( { model | tab = tab, notice = Nothing, confirmDisconnect = Nothing }, fetchFor tab model )
+        SwitchedTo tab maybeEditId ->
+            let
+                nextNotice =
+                    if tab /= model.tab || maybeEditId /= Nothing then
+                        Nothing
+
+                    else
+                        model.notice
+
+                nextEditing =
+                    resolvePendingEdit maybeEditId model.channels
+
+                nextModel =
+                    { model
+                        | tab = tab
+                        , pendingEditId = maybeEditId
+                        , editing = nextEditing
+                        , notice = nextNotice
+                        , confirmDisconnect = Nothing
+                        , verifying = Nothing
+                    }
+            in
+            ( nextModel, fetchFor tab nextModel )
 
         GotChannels result ->
-            ( { model | channels = result, connectingMeta = False }, Cmd.none )
+            let
+                nextEditing =
+                    case model.pendingEditId of
+                        Just _ ->
+                            resolvePendingEdit model.pendingEditId result
+
+                        Nothing ->
+                            model.editing
+            in
+            ( { model | channels = result, connectingMeta = False, editing = nextEditing }, Cmd.none )
 
         RefreshedChannels result ->
             case result of
@@ -217,6 +299,55 @@ update msg model =
 
                 _ ->
                     ( model, Cmd.none )
+
+        GotHandovers result ->
+            handleHandoversResult False result model
+
+        PollHandovers ->
+            ( model, Api.getHandovers PolledHandovers )
+
+        PolledHandovers result ->
+            handleHandoversResult True result model
+
+        ResolveHandover id ->
+            ( { model | resolvingHandoverId = Just id, notice = Nothing }
+            , Api.resolveHandover id (ResolvedHandover id)
+            )
+
+        ResolvedHandover id result ->
+            case result of
+                Success () ->
+                    let
+                        nextHandovers =
+                            RemoteData.map (List.filter (\h -> h.id /= id)) model.handovers
+                    in
+                    ( { model
+                        | resolvingHandoverId = Nothing
+                        , handovers = nextHandovers
+                        , notice = Just ( "success", "Handover marked as resolved." )
+                      }
+                    , Cmd.batch
+                        [ Api.getHandovers GotHandovers
+                        , Api.getWhatsApp RefreshedChannels
+                        ]
+                    )
+
+                Failure err ->
+                    ( { model
+                        | resolvingHandoverId = Nothing
+                        , notice = Just ( "error", Api.errorMessage err )
+                      }
+                    , Cmd.none
+                    )
+
+                _ ->
+                    ( { model | resolvingHandoverId = Nothing }, Cmd.none )
+
+        RequestNotificationPermission ->
+            ( model, Ports.requestNotificationPermission () )
+
+        NotificationPermissionChanged permission ->
+            ( { model | notificationPermission = permission }, Cmd.none )
 
         StartMetaSignup signup ->
             ( { model | connectingMeta = True, notice = Nothing }
@@ -280,7 +411,9 @@ update msg model =
             )
 
         CancelEdit ->
-            ( { model | editing = Nothing }, Cmd.none )
+            ( { model | editing = Nothing, pendingEditId = Nothing, notice = Nothing }
+            , Nav.pushUrl model.key (Route.toPath Route.Dashboard)
+            )
 
         SaveReply ->
             case ( model.editing, model.channels ) of
@@ -325,9 +458,21 @@ update msg model =
         SavedReply result ->
             case result of
                 Success account ->
+                    let
+                        wasEditing =
+                            model.editing /= Nothing || model.pendingEditId /= Nothing
+
+                        navCmd =
+                            if wasEditing then
+                                Nav.pushUrl model.key (Route.toPath Route.Dashboard)
+
+                            else
+                                Cmd.none
+                    in
                     ( { model
                         | saving = False
                         , editing = Nothing
+                        , pendingEditId = Nothing
                         , notice = Just ( "success", "Saved." )
                         , channels =
                             RemoteData.map
@@ -347,7 +492,7 @@ update msg model =
                                 )
                                 model.channels
                       }
-                    , Cmd.none
+                    , navCmd
                     )
 
                 Failure err ->
@@ -737,11 +882,81 @@ update msg model =
                     ( model, Cmd.none )
 
 
+handleHandoversResult : Bool -> Api.Data (List Api.Handover) -> Model -> ( Model, Cmd Msg )
+handleHandoversResult silent result model =
+    case result of
+        Success list ->
+            let
+                incomingIds =
+                    List.map .id list |> Set.fromList
+
+                newHandovers =
+                    if model.handoversInitialized then
+                        List.filter (\h -> not (Set.member h.id model.seenHandoverIds)) list
+
+                    else
+                        []
+
+                notifyCmd =
+                    if model.notificationPermission == "granted" && not (List.isEmpty newHandovers) then
+                        newHandovers
+                            |> List.map
+                                (\h ->
+                                    Ports.showBrowserNotification
+                                        { title = "Customer needs a human"
+                                        , body = handoverNotificationBody h
+                                        , tag = "handover-" ++ h.id
+                                        , url = Route.toPath Route.DashboardHandovers
+                                        }
+                                )
+                            |> Cmd.batch
+
+                    else
+                        Cmd.none
+            in
+            ( { model
+                | handovers = Success list
+                , handoversInitialized = True
+                , seenHandoverIds = Set.union model.seenHandoverIds incomingIds
+              }
+            , notifyCmd
+            )
+
+        _ ->
+            if silent then
+                ( model, Cmd.none )
+
+            else
+                ( { model | handovers = result }, Cmd.none )
+
+
+handoverNotificationBody : Api.Handover -> String
+handoverNotificationBody h =
+    let
+        who =
+            customerLabel h
+
+        onBot =
+            if String.isEmpty h.displayPhoneNumber then
+                h.accountName
+
+            else
+                h.displayPhoneNumber
+    in
+    if String.isEmpty onBot then
+        who
+
+    else
+        who ++ " on " ++ onBot
+
+
 subscriptions : Sub Msg
 subscriptions =
     Sub.batch
         [ Ports.paymentOutcome PaymentCame
         , Ports.metaSignupOutcome MetaSignupCame
+        , Ports.notificationPermissionChanged NotificationPermissionChanged
+        , Time.every 20000 (\_ -> PollHandovers)
         ]
 
 
@@ -754,7 +969,7 @@ view session model =
     div [ class "dashboard" ]
         [ h1 [] [ text (greeting session) ]
         , safetyNotice session
-        , tabs model.tab
+        , tabs (pendingHandoverCount model) model.tab
         , case model.notice of
             Just ( kind, message ) ->
                 Ui.banner kind message
@@ -765,12 +980,25 @@ view session model =
             Bots ->
                 botsTab model
 
+            Handovers ->
+                handoversTab model
+
             Billing ->
                 billingTab session model
 
             Settings ->
                 settingsTab session model
         ]
+
+
+pendingHandoverCount : Model -> Int
+pendingHandoverCount model =
+    case model.handovers of
+        Success list ->
+            List.length list
+
+        _ ->
+            0
 
 
 safetyNotice : Api.Session -> Html Msg
@@ -800,8 +1028,16 @@ greeting session =
             "Your dashboard"
 
 
-tabs : Tab -> Html Msg
-tabs current =
+tabs : Int -> Tab -> Html Msg
+tabs handoverCount current =
+    let
+        handoversLabel =
+            if handoverCount > 0 then
+                "Handovers (" ++ String.fromInt handoverCount ++ ")"
+
+            else
+                "Handovers"
+    in
     ul [ class "tabs" ]
         (List.map
             (\( tab, route, label_ ) ->
@@ -814,6 +1050,7 @@ tabs current =
                     ]
             )
             [ ( Bots, Route.Dashboard, "Bots" )
+            , ( Handovers, Route.DashboardHandovers, handoversLabel )
             , ( Billing, Route.DashboardBilling, "Credits" )
             , ( Settings, Route.DashboardSettings, "Settings" )
             ]
@@ -867,8 +1104,26 @@ botsTab model =
 
 whatsappSection : Model -> Api.WhatsAppView -> Html Msg
 whatsappSection model data =
+    let
+        missingEditNotice =
+            case ( model.pendingEditId, model.editing ) of
+                ( Just _, Nothing ) ->
+                    Ui.colorCard "color-bar-amber"
+                        [ h2 [] [ text "Bot not found" ]
+                        , p [ class "muted" ]
+                            [ text "We couldn't find that WhatsApp bot on your account. It may have been disconnected." ]
+                        , div [ class "card-actions" ]
+                            [ a [ Route.href Route.Dashboard, class "btn btn-secondary" ]
+                                [ text "Back to bots" ]
+                            ]
+                        ]
+
+                _ ->
+                    text ""
+    in
     div []
-        [ if List.isEmpty data.accounts then
+        [ missingEditNotice
+        , if List.isEmpty data.accounts then
             Ui.colorCard "color-bar-blue"
                 [ h2 [] [ text "WhatsApp Business" ]
                 , p [ class "muted" ]
@@ -933,6 +1188,7 @@ accountCard model botPresets account =
             , span [ class "connected-phone" ] [ text account.displayPhoneNumber ]
             , replyPill account.reply.enabled
             ]
+        , accountStatsRow account.stats
         , case editing of
             Just edit ->
                 div []
@@ -1052,12 +1308,11 @@ botCardActions model account =
     in
     div [ class "card-actions" ]
         (statusAction
-            ++ [ Ui.button
-                    { label = "Edit bot"
-                    , onClick = EditReply account.id account.reply
-                    , primary = False
-                    , busy = False
-                    }
+            ++ [ a
+                    [ Route.href (Route.DashboardBotEdit account.id)
+                    , class "btn btn-secondary"
+                    ]
+                    [ text "Edit bot" ]
                , Ui.button
                     { label =
                         if account.reply.enabled then
@@ -1151,6 +1406,246 @@ applyBotConfig cfg reply =
         | botPrompt = cfg.botPrompt
         , rules = cfg.rules
     }
+
+
+accountStatsRow : Api.AccountStats -> Html Msg
+accountStatsRow stats =
+    div [ class "bot-stats" ]
+        [ div [ class "bot-stat" ]
+            [ span [ class "bot-stat-value" ] [ text (String.fromInt stats.activeSessions) ]
+            , span [ class "bot-stat-label" ] [ text "Active sessions" ]
+            ]
+        , div [ class "bot-stat" ]
+            [ span [ class "bot-stat-value" ] [ text (String.fromInt stats.creditsUsed) ]
+            , span [ class "bot-stat-label" ] [ text "Credits used" ]
+            ]
+        , if stats.pendingHandovers > 0 then
+            a
+                [ Route.href Route.DashboardHandovers
+                , class "bot-stat bot-stat-alert"
+                ]
+                [ span [ class "bot-stat-value" ] [ text (String.fromInt stats.pendingHandovers) ]
+                , span [ class "bot-stat-label" ] [ text "Pending handovers" ]
+                ]
+
+          else
+            div [ class "bot-stat" ]
+                [ span [ class "bot-stat-value" ] [ text "0" ]
+                , span [ class "bot-stat-label" ] [ text "Pending handovers" ]
+                ]
+        ]
+
+
+
+-- HANDOVERS TAB
+
+
+handoversTab : Model -> Html Msg
+handoversTab model =
+    section [ class "handovers-section" ]
+        [ notificationControlsBar model.notificationPermission
+        , Ui.remote model.handovers (handoversList model)
+        ]
+
+
+notificationControlsBar : String -> Html Msg
+notificationControlsBar permission =
+    case permission of
+        "default" ->
+            div [ class "handovers-notify-bar" ]
+                [ span [ class "muted" ] [ text "Get notified in your browser when a customer needs a human." ]
+                , Html.button
+                    [ class "btn btn-secondary"
+                    , Html.Attributes.type_ "button"
+                    , onClick RequestNotificationPermission
+                    ]
+                    [ text "Enable browser notifications" ]
+                ]
+
+        "granted" ->
+            div [ class "handovers-notify-bar" ]
+                [ span [ class "pill pill-ok" ] [ text "Browser notifications on" ]
+                ]
+
+        "denied" ->
+            div [ class "handovers-notify-bar" ]
+                [ span [ class "muted" ] [ text "Browser notifications blocked in browser settings" ]
+                ]
+
+        _ ->
+            text ""
+
+
+handoversList : Model -> List Api.Handover -> Html Msg
+handoversList model handovers =
+    if List.isEmpty handovers then
+        Ui.colorCard "color-bar-green"
+            [ h2 [] [ text "No pending handovers" ]
+            , p [ class "muted" ]
+                [ text "When a customer asks for a human or a draft needs your review, it will show up here so you can jump in on WhatsApp." ]
+            ]
+
+    else
+        div [ class "handovers-list" ]
+            (List.map (handoverCard model) handovers)
+
+
+handoverCard : Model -> Api.Handover -> Html Msg
+handoverCard model handover =
+    let
+        resolving =
+            model.resolvingHandoverId == Just handover.id
+
+        waHref =
+            handover.customerPhone
+                |> Maybe.andThen waMeUrl
+    in
+    Ui.colorCard "color-bar-amber"
+        [ div [ class "handover-head" ]
+            [ div [ class "handover-customer" ]
+                [ h2 [] [ text (customerLabel handover) ]
+                , case ( handover.customerName, handover.customerPhone ) of
+                    ( Just _, Just phone ) ->
+                        if not (String.isEmpty (String.trim phone)) then
+                            span [ class "connected-phone" ] [ text phone ]
+
+                        else
+                            text ""
+
+                    _ ->
+                        text ""
+                ]
+            , span [ class "pill pill-warn" ] [ text (formatReason handover.reason) ]
+            ]
+        , div [ class "handover-meta" ]
+            [ span []
+                [ text
+                    (if String.isEmpty handover.accountName then
+                        handover.displayPhoneNumber
+
+                     else if String.isEmpty handover.displayPhoneNumber then
+                        handover.accountName
+
+                     else
+                        handover.accountName ++ " · " ++ handover.displayPhoneNumber
+                    )
+                ]
+            , if String.isEmpty handover.signaledAt then
+                text ""
+
+              else
+                span [ class "muted" ] [ text (formatTimestamp handover.signaledAt) ]
+            , if handover.holdingRepliesSent > 0 then
+                span [ class "muted" ]
+                    [ text
+                        (String.fromInt handover.holdingRepliesSent
+                            ++ (if handover.holdingRepliesSent == 1 then
+                                    " holding reply sent"
+
+                                else
+                                    " holding replies sent"
+                               )
+                        )
+                    ]
+
+              else
+                text ""
+            ]
+        , div [ class "card-actions" ]
+            [ case waHref of
+                Just url ->
+                    a
+                        [ Html.Attributes.href url
+                        , Html.Attributes.target "_blank"
+                        , Html.Attributes.rel "noopener noreferrer"
+                        , class "btn btn-primary"
+                        ]
+                        [ text "Open in WhatsApp" ]
+
+                Nothing ->
+                    text ""
+            , Ui.button
+                { label =
+                    if resolving then
+                        "Resolving…"
+
+                    else
+                        "Mark resolved"
+                , onClick = ResolveHandover handover.id
+                , primary = False
+                , busy = resolving
+                }
+            ]
+        ]
+
+
+customerLabel : Api.Handover -> String
+customerLabel handover =
+    case handover.customerName of
+        Just name ->
+            if not (String.isEmpty (String.trim name)) then
+                String.trim name
+
+            else
+                Maybe.withDefault "Unknown customer" handover.customerPhone
+
+        Nothing ->
+            case handover.customerPhone of
+                Just phone ->
+                    if not (String.isEmpty (String.trim phone)) then
+                        String.trim phone
+
+                    else
+                        "Unknown customer"
+
+                Nothing ->
+                    "Unknown customer"
+
+
+waMeUrl : String -> Maybe String
+waMeUrl phone =
+    let
+        digits =
+            String.filter Char.isDigit phone
+    in
+    if String.isEmpty digits then
+        Nothing
+
+    else
+        Just ("https://wa.me/" ++ digits)
+
+
+formatReason : Maybe String -> String
+formatReason maybeReason =
+    case maybeReason of
+        Just "money_word" ->
+            "Pricing / money"
+
+        Just "commitment" ->
+            "Commitment"
+
+        Just "length" ->
+            "Draft length"
+
+        Just "requested_human" ->
+            "Requested human"
+
+        Just other ->
+            if String.isEmpty (String.trim other) then
+                "Requested human"
+
+            else
+                String.replace "_" " " other
+
+        Nothing ->
+            "Requested human"
+
+
+formatTimestamp : String -> String
+formatTimestamp iso =
+    iso
+        |> String.replace "T" " "
+        |> String.left 16
 
 
 

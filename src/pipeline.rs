@@ -624,6 +624,13 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
             signaled_at: now_iso.clone(),
             notified: false,
             holding_replies_sent: 0,
+            customer_phone: Some(msg.sender.clone()),
+            customer_name: msg.sender_name.clone(),
+            reason: Some(
+                risk_reason
+                    .map(|r| r.as_str().to_string())
+                    .unwrap_or_else(|| "requested_human".to_string()),
+            ),
         })
     } else {
         let mut h = active_handoff;
