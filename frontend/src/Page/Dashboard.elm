@@ -268,7 +268,7 @@ update msg model =
 
         EditReply id reply ->
             ( { model
-                | editing = Just { id = id, reply = reply, waitText = String.fromInt reply.waitSeconds }
+                | editing = Just { id = id, reply = reply, waitText = String.fromFloat reply.waitSeconds }
                 , confirmDisconnect = Nothing
                 , notice = Nothing
               }
@@ -291,9 +291,9 @@ update msg model =
         SaveReply ->
             case ( model.editing, model.channels ) of
                 ( Just edit, Success { accounts } ) ->
-                    case String.toInt (String.trim edit.waitText) of
+                    case String.toFloat (String.trim edit.waitText) of
                         Just waitSecs ->
-                            if waitSecs < 0 || waitSecs > 30 then
+                            if isNaN waitSecs || isInfinite waitSecs || waitSecs < 0 || waitSecs > 30 then
                                 ( { model
                                     | notice =
                                         Just ( "error", "Burst wait window must be between 0 and 30 seconds." )
@@ -308,6 +308,9 @@ update msg model =
 
                                     Nothing ->
                                         let
+                                            roundedWait =
+                                                toFloat (round (waitSecs * 10)) / 10
+
                                             name =
                                                 accounts
                                                     |> List.filter (\a -> a.id == edit.id)
@@ -321,7 +324,7 @@ update msg model =
                                             , enabled = edit.reply.enabled
                                             , botPrompt = edit.reply.botPrompt
                                             , rules = edit.reply.rules
-                                            , waitSeconds = waitSecs
+                                            , waitSeconds = roundedWait
                                             }
                                             SavedReply
                                         )
@@ -329,7 +332,7 @@ update msg model =
                         Nothing ->
                             ( { model
                                 | notice =
-                                    Just ( "error", "Burst wait window must be a whole number from 0 to 30." )
+                                    Just ( "error", "Burst wait window must be a number from 0 to 30." )
                               }
                             , Cmd.none
                             )
@@ -976,11 +979,14 @@ accountCard model botPresets account =
                         , onSelectPreset = \preset -> SetEditReply (applyPreset preset edit.reply)
                         , onChange = \cfg -> SetEditReply (applyBotConfig cfg edit.reply)
                         }
-                    , Ui.field
+                    , Ui.numberField
                         { id = "wait-" ++ account.id
                         , label = "Burst wait window (seconds, 0–30)"
                         , value = edit.waitText
-                        , hint = "Waits 0–30 seconds for a customer to finish typing a burst of short messages before sending one reply. 0 replies immediately."
+                        , hint = "Waits up to this many seconds from the first message to batch a burst before replying. 0 replies immediately."
+                        , min = "0"
+                        , max = "30"
+                        , step = "0.5"
                         , required = False
                         , onInput = SetWaitText
                         }

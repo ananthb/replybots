@@ -26,7 +26,7 @@ pub struct ReplyView {
     pub enabled: bool,
     pub bot_prompt: String,
     pub rules: Vec<StaticRule>,
-    pub wait_seconds: u32,
+    pub wait_seconds: f64,
 }
 
 #[derive(Serialize)]
@@ -171,8 +171,8 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
             if let Some(enabled) = reply_src.get("enabled").and_then(|v| v.as_bool()) {
                 account.auto_reply.enabled = enabled;
             }
-            if let Some(n) = super::field_i64(reply_src, "wait_seconds") {
-                account.auto_reply.wait_seconds = n.clamp(0, 30) as u32;
+            if let Some(n) = super::field_f64(reply_src, "wait_seconds") {
+                account.auto_reply.wait_seconds = normalize_wait_seconds(n);
             }
 
             let mut safety_dirty = false;

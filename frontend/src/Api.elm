@@ -657,7 +657,7 @@ type alias ReplyConfig =
     { enabled : Bool
     , botPrompt : String
     , rules : List StaticRule
-    , waitSeconds : Int
+    , waitSeconds : Float
     }
 
 
@@ -703,7 +703,7 @@ botPresetDecoder =
 
 updateWhatsApp :
     String
-    -> { name : String, enabled : Bool, botPrompt : String, rules : List StaticRule, waitSeconds : Int }
+    -> { name : String, enabled : Bool, botPrompt : String, rules : List StaticRule, waitSeconds : Float }
     -> (Data WhatsAppAccount -> msg)
     -> Cmd msg
 updateWhatsApp id args =
@@ -713,7 +713,7 @@ updateWhatsApp id args =
             , ( "enabled", E.bool args.enabled )
             , ( "bot_prompt", E.string args.botPrompt )
             , ( "rules", E.list encodeStaticRule args.rules )
-            , ( "wait_seconds", E.int args.waitSeconds )
+            , ( "wait_seconds", E.float args.waitSeconds )
             ]
         )
         whatsAppDecoder
@@ -762,7 +762,7 @@ replyDecoder =
         (D.field "enabled" D.bool)
         (D.field "bot_prompt" D.string)
         (withDefault [] (D.field "rules" (D.list staticRuleDecoder)))
-        (D.field "wait_seconds" D.int)
+        (D.field "wait_seconds" D.float)
 
 
 
