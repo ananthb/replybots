@@ -12,7 +12,7 @@ All persistent state is stored in Cloudflare D1 (`migrations/0001_create_schema.
 ## Inbound Reply Pipeline
 
 1. **Webhook verification & dispatch** (`src/handlers/webhook.rs`) — verifies `X-Hub-Signature-256` with `META_APP_SECRET` and parses inbound WhatsApp events.
-2. **Burst batching (`pending_inbound`)** — buffers rapid consecutive customer messages for up to the configured `wait_seconds` (0–30s, default 1.5s) from the first message so multiple short texts receive a single coherent reply.
+2. **Burst batching (`pending_inbound`)** — buffers rapid consecutive customer messages for up to `1.5s` from the first message so multiple short texts receive a single coherent reply.
 3. **Prompt-injection screening** (`src/ai.rs`) — runs `@cf/meta/llama-3.1-8b-instruct-fast` on inbound text.
 4. **Static rule matching & reply generation** (`src/ai.rs`) — if any optional static `rules` (`{ match_rule, reply_text }`, up to 10) are configured, `@cf/meta/llama-3.1-8b-instruct-fast` selects the best matching rule (`matched_index` with `confidence >= 0.85`). Confident matches send that rule's `reply_text` verbatim; uncertain or non-matching messages (or configs with no rules) fall back to AI generation via `@cf/meta/llama-4-scout-17b-16e-instruct` with the single built-in core persona, custom `bot_prompt`, and recent conversation context (`conversation_sessions`). Every reply (static-rule or AI-generated) costs 1 credit.
 5. **Safety & risk gate** (`src/safety.rs`, `src/risk.rs`) — vets output via `@cf/meta/llama-guard-3-8b` and `risk::signal` checks (unauthorized prices, commitments, or `[[HANDOFF]]` markers).

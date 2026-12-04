@@ -629,6 +629,32 @@ fn conversation_session_key(
     format!("convsession:{tenant_id}:{channel_str}:{channel_account_id}:{key_hash}")
 }
 
+fn channel_account_session_prefix(
+    tenant_id: &str,
+    channel: &Channel,
+    channel_account_id: &str,
+) -> String {
+    let channel_str = channel.as_str();
+    format!("convsession:{tenant_id}:{channel_str}:{channel_account_id}:%")
+}
+
+/// Delete all conversation sessions (including active handoff cooldowns) for a
+/// specific `(tenant_id, channel, channel_account_id)` without touching other
+/// accounts or tenants.
+pub async fn clear_channel_account_sessions(
+    db: &D1Database,
+    tenant_id: &str,
+    channel: &Channel,
+    channel_account_id: &str,
+) -> Result<()> {
+    let prefix = channel_account_session_prefix(tenant_id, channel, channel_account_id);
+    db.prepare("DELETE FROM conversation_sessions WHERE session_key LIKE ?")
+        .bind(&[prefix.as_str().into()])?
+        .run()
+        .await?;
+    Ok(())
+}
+
 pub async fn get_conversation_session(
     db: &D1Database,
     tenant_id: &str,
@@ -838,4 +864,27 @@ pub async fn save_tenant_billing(
     .run()
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_account_session_prefix_scopes_to_exact_tenant_and_account() {
+        let prefix = channel_account_session_prefix("t-1", &Channel::WhatsApp, "wa-1");
+        assert_eq!(prefix, "convsession:t-1:whatsapp:wa-1:%");
+        let lit = prefix.strip_suffix('%').unwrap();
+
+        let same_account = conversation_session_key("t-1", &Channel::WhatsApp, "wa-1", "cust-42");
+        assert!(same_account.starts_with(lit));
+
+        // Prefix-similar account id must NOT match.
+        let other_account = conversation_session_key("t-1", &Channel::WhatsApp, "wa-10", "cust-42");
+        assert!(!other_account.starts_with(lit));
+
+        // Different tenant with same account id must NOT match.
+        let other_tenant = conversation_session_key("t-2", &Channel::WhatsApp, "wa-1", "cust-42");
+        assert!(!other_tenant.starts_with(lit));
+    }
 }

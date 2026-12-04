@@ -33,7 +33,7 @@ type alias Model =
     , billing : Api.Data Api.BillingView
     , settings : Api.Data Api.SettingsView
     , settingsForm : SettingsForm
-    , editing : Maybe { id : String, reply : Api.ReplyConfig, waitText : String }
+    , editing : Maybe { id : String, reply : Api.ReplyConfig }
     , verifying : Maybe { id : String, code : String }
     , confirmDisconnect : Maybe String
     , creditsToBuy : Int
@@ -165,7 +165,6 @@ type Msg
     | GotBilling (Api.Data Api.BillingView)
     | EditReply String Api.ReplyConfig
     | SetEditReply Api.ReplyConfig
-    | SetWaitText String
     | CancelEdit
     | SaveReply
     | ToggleBotEnabled Api.WhatsAppAccount
@@ -268,7 +267,7 @@ update msg model =
 
         EditReply id reply ->
             ( { model
-                | editing = Just { id = id, reply = reply, waitText = String.fromFloat reply.waitSeconds }
+                | editing = Just { id = id, reply = reply }
                 , confirmDisconnect = Nothing
                 , notice = Nothing
               }
@@ -280,61 +279,33 @@ update msg model =
             , Cmd.none
             )
 
-        SetWaitText value ->
-            ( { model | editing = Maybe.map (\e -> { e | waitText = value }) model.editing }
-            , Cmd.none
-            )
-
         CancelEdit ->
             ( { model | editing = Nothing }, Cmd.none )
 
         SaveReply ->
             case ( model.editing, model.channels ) of
                 ( Just edit, Success { accounts } ) ->
-                    case String.toFloat (String.trim edit.waitText) of
-                        Just waitSecs ->
-                            if isNaN waitSecs || isInfinite waitSecs || waitSecs < 0 || waitSecs > 30 then
-                                ( { model
-                                    | notice =
-                                        Just ( "error", "Burst wait window must be between 0 and 30 seconds." )
-                                  }
-                                , Cmd.none
-                                )
-
-                            else
-                                case BotEditor.validate edit.reply of
-                                    Just err ->
-                                        ( { model | notice = Just ( "error", err ) }, Cmd.none )
-
-                                    Nothing ->
-                                        let
-                                            roundedWait =
-                                                toFloat (round (waitSecs * 10)) / 10
-
-                                            name =
-                                                accounts
-                                                    |> List.filter (\a -> a.id == edit.id)
-                                                    |> List.head
-                                                    |> Maybe.map .name
-                                                    |> Maybe.withDefault ""
-                                        in
-                                        ( { model | saving = True, notice = Nothing }
-                                        , Api.updateWhatsApp edit.id
-                                            { name = name
-                                            , enabled = edit.reply.enabled
-                                            , botPrompt = edit.reply.botPrompt
-                                            , rules = edit.reply.rules
-                                            , waitSeconds = roundedWait
-                                            }
-                                            SavedReply
-                                        )
+                    case BotEditor.validate edit.reply of
+                        Just err ->
+                            ( { model | notice = Just ( "error", err ) }, Cmd.none )
 
                         Nothing ->
-                            ( { model
-                                | notice =
-                                    Just ( "error", "Burst wait window must be a number from 0 to 30." )
-                              }
-                            , Cmd.none
+                            let
+                                name =
+                                    accounts
+                                        |> List.filter (\a -> a.id == edit.id)
+                                        |> List.head
+                                        |> Maybe.map .name
+                                        |> Maybe.withDefault ""
+                            in
+                            ( { model | saving = True, notice = Nothing }
+                            , Api.updateWhatsApp edit.id
+                                { name = name
+                                , enabled = edit.reply.enabled
+                                , botPrompt = edit.reply.botPrompt
+                                , rules = edit.reply.rules
+                                }
+                                SavedReply
                             )
 
                 _ ->
@@ -347,7 +318,6 @@ update msg model =
                 , enabled = not account.reply.enabled
                 , botPrompt = account.reply.botPrompt
                 , rules = account.reply.rules
-                , waitSeconds = account.reply.waitSeconds
                 }
                 SavedReply
             )
@@ -978,17 +948,6 @@ accountCard model botPresets account =
                         , config = toBotEditorConfig edit.reply
                         , onSelectPreset = \preset -> SetEditReply (applyPreset preset edit.reply)
                         , onChange = \cfg -> SetEditReply (applyBotConfig cfg edit.reply)
-                        }
-                    , Ui.numberField
-                        { id = "wait-" ++ account.id
-                        , label = "Burst wait window (seconds, 0–30)"
-                        , value = edit.waitText
-                        , hint = "Waits up to this many seconds from the first message to batch a burst before replying. 0 replies immediately."
-                        , min = "0"
-                        , max = "30"
-                        , step = "0.5"
-                        , required = False
-                        , onInput = SetWaitText
                         }
                     , div [ class "card-actions" ]
                         [ Ui.button { label = "Cancel", onClick = CancelEdit, primary = False, busy = False }

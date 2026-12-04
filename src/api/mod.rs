@@ -147,10 +147,3 @@ pub fn field_i64(body: &serde_json::Value, key: &str) -> Option<i64> {
     let v = body.get(key)?;
     v.as_i64().or_else(|| v.as_str()?.trim().parse().ok())
 }
-
-pub fn field_f64(body: &serde_json::Value, key: &str) -> Option<f64> {
-    let v = body.get(key)?;
-    v.as_f64()
-        .or_else(|| v.as_str()?.trim().parse().ok())
-        .filter(|n| n.is_finite())
-}

@@ -93,7 +93,7 @@ impl From<&WhatsAppAccount> for AccountView {
                 enabled: a.auto_reply.enabled,
                 bot_prompt: a.auto_reply.bot_prompt.clone(),
                 rules: a.auto_reply.effective_rules(),
-                wait_seconds: a.auto_reply.wait_seconds,
+                wait_seconds: default_wait_seconds(),
             },
             canned_safety_status: a.canned_safety.status.as_str().to_string(),
             created_at: a.created_at.clone(),
@@ -164,15 +164,14 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
                 account.name = truncate(name.trim(), 200);
             }
 
-            // Accept flat `{ name, enabled, bot_prompt, rules, wait_seconds }`
+            let prev_reply = account.auto_reply.clone();
+
+            // Accept flat `{ name, enabled, bot_prompt, rules }`
             // (and fall back to nested `reply` object if provided).
             let reply_src = body.get("reply").filter(|v| v.is_object()).unwrap_or(&body);
 
             if let Some(enabled) = reply_src.get("enabled").and_then(|v| v.as_bool()) {
                 account.auto_reply.enabled = enabled;
-            }
-            if let Some(n) = super::field_f64(reply_src, "wait_seconds") {
-                account.auto_reply.wait_seconds = normalize_wait_seconds(n);
             }
 
             let mut safety_dirty = false;
@@ -219,6 +218,18 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
 
             account.updated_at = now_iso();
             save_whatsapp_account(&db, &account).await?;
+            if should_reset_sessions(&prev_reply, &account.auto_reply) {
+                if let Err(e) =
+                    clear_channel_account_sessions(&db, &tenant_id, &Channel::WhatsApp, &account.id)
+                        .await
+                {
+                    console_log!(
+                        "Failed to clear conversation sessions for account {}: {:?}",
+                        account.id,
+                        e
+                    );
+                }
+            }
             super::json(&AccountView::from(&account))
         }
 
@@ -314,6 +325,10 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
 
         _ => super::not_found("Endpoint"),
     }
+}
+
+fn should_reset_sessions(before: &ReplyConfig, after: &ReplyConfig) -> bool {
+    before.bot_prompt != after.bot_prompt || before.effective_rules() != after.effective_rules()
 }
 
 async fn owned(db: &D1Database, tenant_id: &str, id: &str) -> Result<Option<WhatsAppAccount>> {
@@ -625,5 +640,33 @@ mod tests {
         });
         assert!(should_auto_heal_phone(&body));
         assert_eq!(classify_phone_status(&body), "needs_activation");
+    }
+
+    #[test]
+    fn should_reset_sessions_only_when_prompt_or_rules_change() {
+        let base = ReplyConfig {
+            enabled: true,
+            bot_prompt: "You are helpful.".to_string(),
+            rules: vec![StaticRule {
+                match_rule: "hours".to_string(),
+                reply_text: "9-5".to_string(),
+            }],
+            ..Default::default()
+        };
+
+        // Toggling enabled alone does not reset sessions.
+        let mut toggled = base.clone();
+        toggled.enabled = false;
+        assert!(!should_reset_sessions(&base, &toggled));
+
+        // Changing bot_prompt resets sessions.
+        let mut new_prompt = base.clone();
+        new_prompt.bot_prompt = "You are concise and friendly.".to_string();
+        assert!(should_reset_sessions(&base, &new_prompt));
+
+        // Changing rules resets sessions.
+        let mut new_rules = base.clone();
+        new_rules.rules[0].reply_text = "10-6".to_string();
+        assert!(should_reset_sessions(&base, &new_rules));
     }
 }

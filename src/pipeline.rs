@@ -21,7 +21,8 @@ pub async fn process_inbound(msg: &InboundMessage, env: &Env) -> Result<()> {
 
     let wait_ms = get_channel_reply_config(&db, &msg.channel, &msg.channel_account_id)
         .await?
-        .map(|c| wait_seconds_to_ms(c.wait_seconds))
+        .filter(|c| c.enabled)
+        .map(|_| wait_seconds_to_ms(default_wait_seconds()))
         .unwrap_or(0);
 
     if wait_ms == 0 {

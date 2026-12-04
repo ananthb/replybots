@@ -7,7 +7,6 @@ module Ui exposing
     , footer
     , header
     , linkButton
-    , numberField
     , remote
     , sectionTitle
     , spinner
@@ -25,7 +24,7 @@ replaced the templates that rendered the markup, not the design system, so
 
 import Api
 import Html exposing (Html, a, div, h2, input, label, li, nav, p, span, text, ul)
-import Html.Attributes exposing (attribute, class, classList, disabled, for, href, id, name, placeholder, rows, step, type_, value)
+import Html.Attributes exposing (attribute, class, classList, disabled, for, href, id, name, placeholder, rows, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput)
 import RemoteData exposing (RemoteData(..))
 import Route exposing (Route)
@@ -154,49 +153,6 @@ field config =
             [ id config.id
             , name config.id
             , type_ "text"
-            , value config.value
-            , onInput config.onInput
-            ]
-            []
-        , if String.isEmpty config.hint then
-            text ""
-
-          else
-            p [ class "hint" ] [ text config.hint ]
-        ]
-
-
-{-| A labelled numeric input with `min`, `max`, and `step` attributes.
--}
-numberField :
-    { id : String
-    , label : String
-    , value : String
-    , hint : String
-    , min : String
-    , max : String
-    , step : String
-    , required : Bool
-    , onInput : String -> msg
-    }
-    -> Html msg
-numberField config =
-    div [ class "field" ]
-        [ label [ for config.id ]
-            [ text config.label
-            , if config.required then
-                span [ class "required" ] [ text " *" ]
-
-              else
-                text ""
-            ]
-        , input
-            [ id config.id
-            , name config.id
-            , type_ "number"
-            , Html.Attributes.min config.min
-            , Html.Attributes.max config.max
-            , step config.step
             , value config.value
             , onInput config.onInput
             ]
