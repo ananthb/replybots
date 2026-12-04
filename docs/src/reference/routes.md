@@ -46,6 +46,8 @@ Mutations (`POST`, `PUT`, `DELETE`) require the `X-Replybots-Request: 1` header 
 | `POST` | `/api/wizard/step` |
 | `POST` | `/api/wizard/complete` |
 | `GET` | `/api/whatsapp` |
+| `GET` | `/api/whatsapp/handovers` |
+| `POST` | `/api/whatsapp/handovers/resolve` |
 | `PUT` | `/api/whatsapp` |
 | `POST` | `/api/whatsapp/request-code` |
 | `POST` | `/api/whatsapp/verify-code` |
@@ -71,6 +73,7 @@ Handled by `is_app_route` in `src/lib.rs` (plus `/wizard/*`):
 - `/dashboard`
 - `/dashboard/bots`
 - `/dashboard/channels`
+- `/dashboard/handovers`
 - `/dashboard/credits`
 - `/dashboard/billing`
 - `/dashboard/settings`

@@ -1,5 +1,7 @@
 //! `/api/whatsapp/*` — the tenant's connected WhatsApp numbers.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use worker::*;
 
@@ -7,6 +9,23 @@ use crate::helpers::{generate_token, now_iso, sha256_hex, truncate};
 use crate::safety;
 use crate::storage::*;
 use crate::types::*;
+
+#[derive(Serialize, Default, Clone, Debug, PartialEq, Eq)]
+pub struct AccountStatsView {
+    pub active_sessions: u64,
+    pub credits_used: u64,
+    pub pending_handovers: u64,
+}
+
+impl From<AccountStats> for AccountStatsView {
+    fn from(s: AccountStats) -> Self {
+        Self {
+            active_sessions: s.active_sessions,
+            credits_used: s.credits_used,
+            pending_handovers: s.pending_handovers,
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct AccountView {
@@ -18,7 +37,26 @@ pub struct AccountView {
     pub phone_status: String,
     pub reply: ReplyView,
     pub canned_safety_status: String,
+    pub stats: AccountStatsView,
     pub created_at: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct HandoverView {
+    pub id: String,
+    pub account_id: String,
+    pub account_name: String,
+    pub display_phone_number: String,
+    pub customer_phone: Option<String>,
+    pub customer_name: Option<String>,
+    pub signaled_at: String,
+    pub holding_replies_sent: u32,
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct HandoverListView {
+    handovers: Vec<HandoverView>,
 }
 
 #[derive(Serialize)]
@@ -96,6 +134,7 @@ impl From<&WhatsAppAccount> for AccountView {
                 wait_seconds: default_wait_seconds(),
             },
             canned_safety_status: a.canned_safety.status.as_str().to_string(),
+            stats: AccountStatsView::default(),
             created_at: a.created_at.clone(),
         }
     }
@@ -142,6 +181,10 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
             for account in &accounts {
                 let mut view = AccountView::from(account);
                 view.phone_status = resolve_phone_status(&env, account).await;
+                view.stats = get_account_stats(&db, &tenant_id, &Channel::WhatsApp, &account.id)
+                    .await
+                    .unwrap_or_default()
+                    .into();
                 views.push(view);
             }
             super::json(&ListView {
@@ -149,6 +192,45 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
                 signup: SignupView::resolve(&env, &db, &tenant_id).await?,
                 bot_presets: bot_presets_for(&onboarding.business.name),
             })
+        }
+
+        (Method::Get, ["handovers"]) => {
+            let accounts = list_whatsapp_accounts(&db, &tenant_id).await?;
+            let account_map: HashMap<&str, (&str, &str)> = accounts
+                .iter()
+                .map(|a| (a.id.as_str(), (a.name.as_str(), a.phone_number.as_str())))
+                .collect();
+            let records = list_pending_handovers(&db, &tenant_id).await?;
+            let handovers = records
+                .into_iter()
+                .map(|rec| {
+                    let (account_name, display_phone_number) = account_map
+                        .get(rec.account_id.as_str())
+                        .copied()
+                        .unwrap_or(("", ""));
+                    HandoverView {
+                        id: rec.id,
+                        account_id: rec.account_id,
+                        account_name: account_name.to_string(),
+                        display_phone_number: display_phone_number.to_string(),
+                        customer_phone: rec.customer_phone,
+                        customer_name: rec.customer_name,
+                        signaled_at: rec.signaled_at,
+                        holding_replies_sent: rec.holding_replies_sent,
+                        reason: rec.reason,
+                    }
+                })
+                .collect();
+            super::json(&HandoverListView { handovers })
+        }
+
+        (Method::Post, ["handovers", id, "resolve"]) => {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                return super::invalid("Invalid handover id.");
+            }
+            resolve_handover(&db, &tenant_id, trimmed).await?;
+            super::json(&serde_json::json!({ "ok": true }))
         }
 
         (Method::Put, [id]) => {
@@ -230,7 +312,12 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
                     );
                 }
             }
-            super::json(&AccountView::from(&account))
+            let mut view = AccountView::from(&account);
+            view.stats = get_account_stats(&db, &tenant_id, &Channel::WhatsApp, &account.id)
+                .await
+                .unwrap_or_default()
+                .into();
+            super::json(&view)
         }
 
         (Method::Post, [id, "request-code"]) => {
@@ -668,5 +755,48 @@ mod tests {
         let mut new_rules = base.clone();
         new_rules.rules[0].reply_text = "10-6".to_string();
         assert!(should_reset_sessions(&base, &new_rules));
+    }
+
+    #[test]
+    fn handover_view_serializes_metadata_only() {
+        let view = HandoverView {
+            id: "conv-123".to_string(),
+            account_id: "wa-1".to_string(),
+            account_name: "Front Desk".to_string(),
+            display_phone_number: "+91 98200 11111".to_string(),
+            customer_phone: Some("+91 98200 99999".to_string()),
+            customer_name: Some("Ravi".to_string()),
+            signaled_at: "2026-12-04T15:30:00Z".to_string(),
+            holding_replies_sent: 1,
+            reason: Some("requested_human".to_string()),
+        };
+        let val = serde_json::to_value(&view).unwrap();
+        let obj = val.as_object().unwrap();
+        assert_eq!(obj.len(), 9);
+        assert_eq!(obj.get("id").and_then(|v| v.as_str()), Some("conv-123"));
+        assert_eq!(
+            obj.get("customer_phone").and_then(|v| v.as_str()),
+            Some("+91 98200 99999")
+        );
+        assert_eq!(
+            obj.get("reason").and_then(|v| v.as_str()),
+            Some("requested_human")
+        );
+        assert!(!obj.contains_key("messages"));
+        assert!(!obj.contains_key("body"));
+    }
+
+    #[test]
+    fn account_stats_view_converts_from_storage_stats() {
+        let stats = AccountStats {
+            active_sessions: 4,
+            credits_used: 27,
+            pending_handovers: 2,
+        };
+        let view: AccountStatsView = stats.into();
+        let val = serde_json::to_value(&view).unwrap();
+        assert_eq!(val["active_sessions"], 4);
+        assert_eq!(val["credits_used"], 27);
+        assert_eq!(val["pending_handovers"], 2);
     }
 }

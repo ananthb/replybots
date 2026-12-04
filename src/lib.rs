@@ -112,6 +112,16 @@ fn serve_shell(status: u16) -> Result<Response> {
         .with_headers(headers))
 }
 
+fn is_dashboard_bot_edit_route(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/dashboard/bots/") else {
+        return false;
+    };
+    let Some(id) = rest.strip_suffix("/edit") else {
+        return false;
+    };
+    !id.is_empty() && !id.contains('/')
+}
+
 fn is_app_route(path: &str) -> bool {
     matches!(
         path,
@@ -125,10 +135,12 @@ fn is_app_route(path: &str) -> bool {
             | "/dashboard"
             | "/dashboard/bots"
             | "/dashboard/channels"
+            | "/dashboard/handovers"
             | "/dashboard/credits"
             | "/dashboard/billing"
             | "/dashboard/settings"
     ) || path.starts_with("/wizard/")
+        || is_dashboard_bot_edit_route(path)
 }
 
 async fn handle_request(req: Request, env: Env, ctx: &Context) -> Result<Response> {
@@ -228,4 +240,23 @@ async fn handle_request(req: Request, env: Env, ctx: &Context) -> Result<Respons
     }
 
     serve_shell(404)
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn app_routes_include_handovers_and_single_segment_bot_edit() {
+        assert!(is_app_route("/dashboard"));
+        assert!(is_app_route("/dashboard/handovers"));
+        assert!(is_app_route("/dashboard/bots/wa-123/edit"));
+        assert!(is_app_route("/dashboard/bots/abc_456/edit"));
+
+        assert!(!is_app_route("/dashboard/bots//edit"));
+        assert!(!is_app_route("/dashboard/bots/edit"));
+        assert!(!is_app_route("/dashboard/bots/wa-123/extra/edit"));
+        assert!(!is_app_route("/dashboard/bots/wa-123"));
+        assert!(!is_app_route("/dashboard/unknown"));
+    }
 }

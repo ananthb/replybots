@@ -1,5 +1,6 @@
 module Api exposing
-    ( ApiError(..)
+    ( AccountStats
+    , ApiError(..)
     , Basics
     , BillingView
     , Bootstrap
@@ -11,6 +12,7 @@ module Api exposing
     , DemoConfig
     , DemoPersona
     , DemoReply
+    , Handover
     , MetaSignup
     , NotificationSettings
     , Order
@@ -34,6 +36,7 @@ module Api exposing
     , get
     , getBilling
     , getBootstrap
+    , getHandovers
     , getSettings
     , getWhatsApp
     , getWizard
@@ -43,6 +46,7 @@ module Api exposing
     , put
     , registerWhatsAppNumber
     , requestWhatsAppCode
+    , resolveHandover
     , saveBasics
     , saveConversation
     , saveEmail
@@ -643,6 +647,21 @@ signupDecoder =
 -- WHATSAPP
 
 
+type alias AccountStats =
+    { activeSessions : Int
+    , creditsUsed : Int
+    , pendingHandovers : Int
+    }
+
+
+emptyAccountStats : AccountStats
+emptyAccountStats =
+    { activeSessions = 0
+    , creditsUsed = 0
+    , pendingHandovers = 0
+    }
+
+
 type alias WhatsAppAccount =
     { id : String
     , name : String
@@ -650,6 +669,20 @@ type alias WhatsAppAccount =
     , displayPhoneNumber : String
     , phoneStatus : String
     , reply : ReplyConfig
+    , stats : AccountStats
+    }
+
+
+type alias Handover =
+    { id : String
+    , accountId : String
+    , accountName : String
+    , displayPhoneNumber : String
+    , customerPhone : Maybe String
+    , customerName : Maybe String
+    , signaledAt : String
+    , holdingRepliesSent : Int
+    , reason : Maybe String
     }
 
 
@@ -745,13 +778,65 @@ registerWhatsAppNumber id =
 
 whatsAppDecoder : Decoder WhatsAppAccount
 whatsAppDecoder =
-    D.map6 WhatsAppAccount
+    D.map7 WhatsAppAccount
         (D.field "id" D.string)
         (D.field "name" D.string)
         (D.field "phone_number_id" D.string)
         (D.oneOf [ D.field "display_phone_number" D.string, D.field "phone_number" D.string ])
         (D.oneOf [ D.field "phone_status" D.string, D.succeed "connected" ])
         (D.field "reply" replyDecoder)
+        (withDefault emptyAccountStats (D.field "stats" accountStatsDecoder))
+
+
+accountStatsDecoder : Decoder AccountStats
+accountStatsDecoder =
+    D.map3 AccountStats
+        (withDefault 0 (D.field "active_sessions" D.int))
+        (withDefault 0 (D.field "credits_used" D.int))
+        (withDefault 0 (D.field "pending_handovers" D.int))
+
+
+getHandovers : (Data (List Handover) -> msg) -> Cmd msg
+getHandovers =
+    get "/api/whatsapp/handovers"
+        (D.field "handovers" (D.list handoverDecoder))
+
+
+resolveHandover : String -> (Data () -> msg) -> Cmd msg
+resolveHandover id =
+    post ("/api/whatsapp/handovers/" ++ id ++ "/resolve")
+        (E.object [])
+        (D.succeed ())
+
+
+handoverDecoder : Decoder Handover
+handoverDecoder =
+    D.map8
+        (\id accountId accountName displayPhone customerPhone customerName signaledAt holdingRepliesSent ->
+            \reason ->
+                { id = id
+                , accountId = accountId
+                , accountName = accountName
+                , displayPhoneNumber = displayPhone
+                , customerPhone = customerPhone
+                , customerName = customerName
+                , signaledAt = signaledAt
+                , holdingRepliesSent = holdingRepliesSent
+                , reason = reason
+                }
+        )
+        (D.field "id" D.string)
+        (D.field "account_id" D.string)
+        (withDefault "" (D.field "account_name" D.string))
+        (withDefault "" (D.field "display_phone_number" D.string))
+        (withDefault Nothing (D.field "customer_phone" (D.nullable D.string)))
+        (withDefault Nothing (D.field "customer_name" (D.nullable D.string)))
+        (withDefault "" (D.field "signaled_at" D.string))
+        (withDefault 0 (D.field "holding_replies_sent" D.int))
+        |> D.andThen
+            (\build ->
+                D.map build (withDefault Nothing (D.field "reason" (D.nullable D.string)))
+            )
 
 
 replyDecoder : Decoder ReplyConfig

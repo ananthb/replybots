@@ -362,9 +362,13 @@ test.describe('authenticated wizard and dashboard', () => {
     await page.goto('/dashboard');
     await expect(page.locator('.site-header').getByRole('button', { name: 'Sign out' })).toBeVisible();
     await expect(page.locator('.site-header .nav-link')).toHaveCount(0);
-    await expect(app(page).locator('.tabs .tab')).toHaveCount(3);
+    await expect(app(page).locator('.tabs .tab')).toHaveCount(4);
     await expect(app(page).getByRole('heading', { name: 'WhatsApp Business' })).toBeVisible();
     await expect(app(page).getByRole('button', { name: 'Connect WhatsApp number' })).toBeVisible();
+
+    // Handovers tab (empty state)
+    await app(page).locator('.tabs a', { hasText: 'Handovers' }).click();
+    await expect(app(page).getByRole('heading', { name: 'No pending handovers' })).toBeVisible();
 
     // Credits tab
     await app(page).locator('.tabs a', { hasText: 'Credits' }).click();
@@ -498,6 +502,185 @@ test.describe('authenticated wizard and dashboard', () => {
     await verCard.getByRole('button', { name: 'Verify & activate' }).click();
     await expect(verCard.locator('#verify-code-wa-ver')).toHaveCount(0);
     await expect(verCard.getByRole('button', { name: 'Send verification code' })).toHaveCount(0);
+
+    expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
+  });
+
+  test('dashboard shows per-number stats, deep-linkable edit bot URL, and handovers tab with resolve', async ({
+    page,
+    consoleErrors,
+  }) => {
+    await devLogin(page.request, `dash-handovers-${Date.now()}@local.test`);
+
+    await page.addInitScript(() => {
+      class FakeNotification {
+        static permission = 'default';
+        static requestPermission() {
+          FakeNotification.permission = 'granted';
+          return Promise.resolve('granted');
+        }
+        constructor() {}
+        close() {}
+      }
+      Object.defineProperty(window, 'Notification', {
+        configurable: true,
+        writable: true,
+        value: FakeNotification,
+      });
+    });
+
+    await page.route('**/api/bootstrap', async (route) => {
+      const resp = await route.fetch();
+      const json = await resp.json();
+      if (json.session) {
+        json.session.destination = 'dashboard';
+        json.session.onboarding_step = null;
+      }
+      await route.fulfill({ response: resp, json });
+    });
+
+    let accounts = [
+      {
+        id: 'wa-bakery',
+        name: 'Nutmeg Bakery',
+        phone_number: '+91 98200 12345',
+        phone_number_id: 'pn-bakery',
+        waba_id: 'waba-1',
+        phone_status: 'connected',
+        reply: {
+          enabled: true,
+          bot_prompt: 'Friendly bakery helper.',
+          rules: [],
+          wait_seconds: 1.5,
+        },
+        canned_safety_status: 'approved',
+        stats: {
+          active_sessions: 3,
+          credits_used: 42,
+          pending_handovers: 1,
+        },
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    let handovers = [
+      {
+        id: 'conv-handover-1',
+        account_id: 'wa-bakery',
+        account_name: 'Nutmeg Bakery',
+        display_phone_number: '+91 98200 12345',
+        customer_phone: '+91 98200 99999',
+        customer_name: 'Asha',
+        signaled_at: '2026-12-04T15:30:00Z',
+        holding_replies_sent: 1,
+        reason: 'money_word',
+      },
+    ];
+
+    await page.route('**/api/whatsapp', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ accounts, signup: null, bot_presets: [] }),
+      });
+    });
+    await page.route('**/api/whatsapp/wa-bakery', async (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON();
+        accounts = accounts.map((a) =>
+          a.id === 'wa-bakery'
+            ? {
+                ...a,
+                reply: {
+                  ...a.reply,
+                  enabled: body.enabled,
+                  bot_prompt: body.bot_prompt,
+                  rules: body.rules,
+                },
+              }
+            : a,
+        );
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(accounts[0]),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+    await page.route('**/api/whatsapp/handovers', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ handovers }),
+      });
+    });
+    await page.route('**/api/whatsapp/handovers/conv-handover-1/resolve', async (route) => {
+      handovers = [];
+      accounts = accounts.map((a) => ({
+        ...a,
+        stats: { ...a.stats, pending_handovers: 0 },
+      }));
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true }),
+      });
+    });
+
+    // 1. Bots tab renders per-number stats and Handovers badge count
+    await page.goto('/dashboard');
+    await expect(app(page).locator('.tabs a', { hasText: 'Handovers (1)' })).toBeVisible();
+    const botCard = app(page).locator('.card', { hasText: 'Nutmeg Bakery' });
+    await expect(botCard.locator('.bot-stat', { hasText: 'Active sessions' })).toContainText('3');
+    await expect(botCard.locator('.bot-stat', { hasText: 'Credits used' })).toContainText('42');
+    const pendingStat = botCard.locator('a.bot-stat-alert', { hasText: 'Pending handovers' });
+    await expect(pendingStat).toContainText('1');
+    await expect(pendingStat).toHaveAttribute('href', '/dashboard/handovers');
+
+    // 2. Clicking Edit bot navigates to /dashboard/bots/wa-bakery/edit
+    await botCard.getByRole('link', { name: 'Edit bot' }).click();
+    await expect(page).toHaveURL(/\/dashboard\/bots\/wa-bakery\/edit$/);
+    await expect(page.locator('#wa-wa-bakery-bot-prompt')).toHaveValue('Friendly bakery helper.');
+
+    // Cancel returns cleanly to /dashboard
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.locator('#wa-wa-bakery-bot-prompt')).toHaveCount(0);
+
+    // 3. Direct cold load to /dashboard/bots/wa-bakery/edit opens edit mode and Save returns to /dashboard
+    await page.goto('/dashboard/bots/wa-bakery/edit');
+    await expect(page.locator('#wa-wa-bakery-bot-prompt')).toHaveValue('Friendly bakery helper.');
+    await page.locator('#wa-wa-bakery-bot-prompt').fill('Updated bakery helper.');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(app(page).locator('.banner.success')).toContainText('Saved.');
+    await expect(app(page).locator('.bot-card-prompt')).toContainText('Updated bakery helper.');
+
+    // 4. Direct load to unknown bot edit URL shows friendly message
+    await page.goto('/dashboard/bots/does-not-exist/edit');
+    await expect(app(page).getByRole('heading', { name: 'Bot not found' })).toBeVisible();
+    await app(page).getByRole('link', { name: 'Back to bots' }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+
+    // 5. Handovers tab: browser notifications bar, handover card, Open in WhatsApp, Mark resolved
+    await app(page).locator('.tabs a', { hasText: 'Handovers (1)' }).click();
+    await expect(page).toHaveURL(/\/dashboard\/handovers$/);
+    await expect(app(page).getByRole('button', { name: 'Enable browser notifications' })).toBeVisible();
+    await app(page).getByRole('button', { name: 'Enable browser notifications' }).click();
+    await expect(app(page).getByText('Browser notifications on')).toBeVisible();
+
+    const handoverCard = app(page).locator('.card', { hasText: 'Asha' });
+    await expect(handoverCard).toContainText('+91 98200 99999');
+    await expect(handoverCard).toContainText('Nutmeg Bakery · +91 98200 12345');
+    await expect(handoverCard).toContainText('Pricing / money');
+    const waLink = handoverCard.getByRole('link', { name: 'Open in WhatsApp' });
+    await expect(waLink).toHaveAttribute('href', 'https://wa.me/919820099999');
+
+    await handoverCard.getByRole('button', { name: 'Mark resolved' }).click();
+    await expect(app(page).getByRole('heading', { name: 'No pending handovers' })).toBeVisible();
+    await expect(app(page).locator('.tabs a', { hasText: /^Handovers$/ })).toBeVisible();
 
     expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
   });

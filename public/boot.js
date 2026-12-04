@@ -42,9 +42,17 @@
   }
 
   var reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var notificationPermission =
+    typeof window.Notification !== 'undefined'
+      ? window.Notification.permission
+      : 'unsupported';
 
   var app = window.Elm.Main.init({
-    flags: { width: window.innerWidth, reducedMotion: reducedMotion },
+    flags: {
+      width: window.innerWidth,
+      reducedMotion: reducedMotion,
+      notificationPermission: notificationPermission,
+    },
   });
 
   // A signal that the app is live, for tests to wait on.
@@ -303,6 +311,59 @@
           redirectToOAuth();
         }
       );
+    });
+  }
+
+  // Browser notifications for incoming customer handovers.
+  if (app.ports.requestNotificationPermission && app.ports.notificationPermissionChanged) {
+    app.ports.requestNotificationPermission.subscribe(function () {
+      if (typeof window.Notification === 'undefined') {
+        app.ports.notificationPermissionChanged.send('unsupported');
+        return;
+      }
+      try {
+        var res = window.Notification.requestPermission();
+        if (res && typeof res.then === 'function') {
+          res
+            .then(function (perm) {
+              app.ports.notificationPermissionChanged.send(perm || 'default');
+            })
+            .catch(function () {
+              app.ports.notificationPermissionChanged.send(
+                window.Notification.permission || 'default'
+              );
+            });
+        } else {
+          app.ports.notificationPermissionChanged.send(
+            res || window.Notification.permission || 'default'
+          );
+        }
+      } catch (e) {
+        app.ports.notificationPermissionChanged.send('denied');
+      }
+    });
+  }
+
+  if (app.ports.showBrowserNotification) {
+    app.ports.showBrowserNotification.subscribe(function (opts) {
+      if (typeof window.Notification === 'undefined') return;
+      if (window.Notification.permission !== 'granted') return;
+      try {
+        var n = new window.Notification(opts.title, {
+          body: opts.body,
+          tag: opts.tag,
+          icon: '/logo.svg',
+        });
+        n.onclick = function () {
+          window.focus();
+          if (opts.url && window.location.pathname !== opts.url) {
+            window.location.assign(opts.url);
+          }
+          n.close();
+        };
+      } catch (e) {
+        // Ignore notification errors in restricted contexts.
+      }
     });
   }
 })();
