@@ -352,7 +352,7 @@
         var n = new window.Notification(opts.title, {
           body: opts.body,
           tag: opts.tag,
-          icon: '/logo.svg',
+          icon: '/logo-192.png',
         });
         n.onclick = function () {
           window.focus();
