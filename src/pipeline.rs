@@ -822,6 +822,8 @@ mod history_tests {
         assert_eq!(wait_seconds_to_ms(-1.0), 0);
         assert_eq!(wait_seconds_to_ms(f64::NAN), 0);
         assert_eq!(wait_seconds_to_ms(f64::INFINITY), 0);
+        assert_eq!(wait_seconds_to_ms(default_wait_seconds()), 750);
+        assert_eq!(wait_seconds_to_ms(0.75), 750);
         assert_eq!(wait_seconds_to_ms(1.5), 1500);
         assert_eq!(wait_seconds_to_ms(0.25), 250);
         assert_eq!(wait_seconds_to_ms(30.0), 30_000);
@@ -831,28 +833,28 @@ mod history_tests {
     #[test]
     fn decide_batch_action_leader_sleeps_then_flushes() {
         assert_eq!(
-            decide_batch_action("row-1", 10_000, "row-1", 10_000, 1500),
-            BatchAction::SleepThenFlush(1500)
+            decide_batch_action("row-1", 10_000, "row-1", 10_000, 750),
+            BatchAction::SleepThenFlush(750)
         );
     }
 
     #[test]
     fn decide_batch_action_follower_within_window_lets_leader_flush() {
         assert_eq!(
-            decide_batch_action("row-2", 10_400, "row-1", 10_000, 1500),
+            decide_batch_action("row-2", 10_400, "row-1", 10_000, 750),
             BatchAction::LetLeaderFlush
         );
         assert_eq!(
-            decide_batch_action("row-2", 11_499, "row-1", 10_000, 1500),
+            decide_batch_action("row-2", 10_749, "row-1", 10_000, 750),
             BatchAction::LetLeaderFlush
         );
         // Same timestamp tie-break or minor clock skew still defers to leader.
         assert_eq!(
-            decide_batch_action("row-2", 10_000, "row-1", 10_000, 1500),
+            decide_batch_action("row-2", 10_000, "row-1", 10_000, 750),
             BatchAction::LetLeaderFlush
         );
         assert_eq!(
-            decide_batch_action("row-2", 9_950, "row-1", 10_000, 1500),
+            decide_batch_action("row-2", 9_950, "row-1", 10_000, 750),
             BatchAction::LetLeaderFlush
         );
     }
@@ -860,11 +862,11 @@ mod history_tests {
     #[test]
     fn decide_batch_action_follower_at_or_beyond_max_wait_flushes_immediately() {
         assert_eq!(
-            decide_batch_action("row-2", 11_500, "row-1", 10_000, 1500),
+            decide_batch_action("row-2", 10_750, "row-1", 10_000, 750),
             BatchAction::FlushImmediately
         );
         assert_eq!(
-            decide_batch_action("row-3", 12_200, "row-1", 10_000, 1500),
+            decide_batch_action("row-3", 11_200, "row-1", 10_000, 750),
             BatchAction::FlushImmediately
         );
     }
