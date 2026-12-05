@@ -569,7 +569,7 @@ hero authBusy demo model =
                    )
             )
         , p [ class "hero-sub" ]
-            [ text "One bot prompt, fast human handoff, 1 credit = 1 reply." ]
+            [ text "Thoughtful replies that handle the routine, so you can focus on your craft." ]
         , div [ class "hero-actions" ]
             [ button
                 [ type_ "button"
