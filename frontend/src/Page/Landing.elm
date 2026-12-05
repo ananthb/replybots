@@ -552,7 +552,7 @@ hero authBusy demo model =
     in
     section [ class "hero" ]
         [ h1 []
-            (text "WhatsApp auto-replies for "
+            (text "Smart front desk assistant for "
                 :: (if model.reducedMotion then
                         [ Keyed.node "span"
                             [ class "hero-word" ]
@@ -569,7 +569,7 @@ hero authBusy demo model =
                    )
             )
         , p [ class "hero-sub" ]
-            [ text "Thoughtful replies that handle the routine, so you can focus on your craft." ]
+            [ text "Thoughtful replies that handle the day-to-day, so you can focus on your craft." ]
         , div [ class "hero-actions" ]
             [ button
                 [ type_ "button"
