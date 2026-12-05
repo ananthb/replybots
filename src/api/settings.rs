@@ -292,10 +292,12 @@ fn whatsapp_notify_available(env: &Env) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
+type NotificationUpdate = (NotificationConfig, Option<Vec<String>>, bool, bool);
+
 fn apply_notifications(
     current: &NotificationConfig,
     patch: &serde_json::Value,
-) -> std::result::Result<(NotificationConfig, Option<Vec<String>>, bool, bool), String> {
+) -> std::result::Result<NotificationUpdate, String> {
     let mut next = current.clone();
     let mut changed = false;
     let mut next_emails = None;
