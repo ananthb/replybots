@@ -1,6 +1,6 @@
 # Self-hosting
 
-`replybots` runs on Cloudflare Workers with D1, Workers AI, and Cloudflare Email Routing (`send_email`).
+`replybots` runs on Cloudflare Workers with D1, Workers AI, Queues, and Cloudflare Email Routing (`send_email`).
 
 ## 1. Prerequisites
 
@@ -20,7 +20,16 @@ Update `database_id` in `wrangler.toml`, then apply the schema migration:
 wrangler d1 execute replybots --remote --file migrations/0001_create_schema.sql
 ```
 
-## 3. Configure Environment Variables & Secrets
+## 3. Create the reply queues
+
+```sh
+wrangler queues create replybots-replies
+wrangler queues create replybots-replies-dlq
+```
+
+Wrangler registers the production queue consumer and its dead-letter queue at deploy time. Queue and dead-letter messages include inbound text and routing metadata. Version previews process replies inline because Cloudflare does not support queue consumers in previews.
+
+## 4. Configure Environment Variables & Secrets
 
 Plaintext variables (`PUBLIC_BASE_URL`, `META_APP_ID`, `WHATSAPP_SIGNUP_CONFIG_ID`, `RAZORPAY_KEY_ID`, `EMAIL_DOMAIN`, `WHATSAPP_WABA_ID`) can be set **either**:
 
@@ -44,13 +53,13 @@ Set secrets via `wrangler secret put` (or in the Cloudflare Dashboard):
 
 See [Bindings & Environment](reference/bindings-and-env.md) for the full list extracted from `wrangler.toml` and `src/`.
 
-## 4. Configure Webhooks
+## 5. Configure Webhooks
 
 - **Meta WhatsApp webhook**: point to `<PUBLIC_BASE_URL>/webhook/whatsapp` with your `WHATSAPP_VERIFY_TOKEN`.
 - **Meta data deletion callback**: point to `<PUBLIC_BASE_URL>/data-deletion`.
 - **Razorpay webhook**: point to `<PUBLIC_BASE_URL>/webhook/razorpay` using `RAZORPAY_WEBHOOK_SECRET`.
 
-## 5. Build & Deploy
+## 6. Build & Deploy
 
 ```sh
 npm ci

@@ -105,6 +105,33 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     Ok(resp)
 }
 
+#[event(queue)]
+async fn queue(message_batch: MessageBatch<()>, env: Env, _ctx: Context) -> Result<()> {
+    console_error_panic_hook::set_once();
+    for msg in message_batch.raw_iter() {
+        let job: pipeline::ReplyQueueJob = match serde_wasm_bindgen::from_value(msg.body()) {
+            Ok(job) => job,
+            Err(_) => {
+                console_log!("Invalid reply queue message {}, retrying", msg.id());
+                msg.retry();
+                continue;
+            }
+        };
+        match pipeline::process_queued_reply(&job, &env).await {
+            Ok(()) => msg.ack(),
+            Err(e) => {
+                console_log!(
+                    "Queued reply failed for batch_id={}, retrying: {:?}",
+                    job.batch_id,
+                    e
+                );
+                msg.retry();
+            }
+        }
+    }
+    Ok(())
+}
+
 fn serve_shell(status: u16) -> Result<Response> {
     let headers = Headers::new();
     headers.set("Content-Type", "text/html; charset=utf-8")?;

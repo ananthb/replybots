@@ -1,6 +1,7 @@
 //! Unified message processing pipeline.
 //! All inbound messages from any channel flow through here.
 
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
 use worker::*;
 
@@ -10,8 +11,23 @@ use crate::channel;
 use crate::helpers::{generate_id, now_epoch_ms};
 use crate::storage::*;
 use crate::types::*;
+use crate::whatsapp::WhatsAppSendError;
 
-/// Process an inbound message, optionally batching via D1 `pending_inbound`.
+/// Job payload enqueued onto `REPLY_QUEUE` after inbound burst batching.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ReplyQueueJob {
+    pub batch_id: String,
+    pub message: InboundMessage,
+}
+
+/// Deterministic `messages.id` for an outbound reply tied to a `batch_id`.
+/// Used to reserve a single provider dispatch even if the queue redelivers.
+pub(crate) fn outbound_reply_message_id(batch_id: &str) -> String {
+    format!("reply:{batch_id}")
+}
+
+/// Process an inbound message, optionally batching via D1 `pending_inbound`,
+/// then enqueueing onto `REPLY_QUEUE` (with immediate fallback if unavailable).
 pub async fn process_inbound(msg: &InboundMessage, env: &Env) -> Result<()> {
     let db = env.d1("DB")?;
 
@@ -25,20 +41,65 @@ pub async fn process_inbound(msg: &InboundMessage, env: &Env) -> Result<()> {
         .map(|_| wait_seconds_to_ms(default_wait_seconds()))
         .unwrap_or(0);
 
-    if wait_ms == 0 {
-        process_inbound_immediate(msg, env).await?;
-    } else if let Err(e) = buffer_and_flush(&db, env, msg, wait_ms).await {
-        console_log!("burst buffer failed, falling back to immediate: {:?}", e);
-        process_inbound_immediate(msg, env).await?;
-    }
+    let batch = if wait_ms == 0 {
+        Some(msg.clone())
+    } else {
+        match buffer_and_flush(&db, msg, wait_ms).await {
+            Ok(batch) => batch,
+            Err(e) => {
+                console_log!("burst buffer failed, falling back to immediate: {:?}", e);
+                Some(msg.clone())
+            }
+        }
+    };
 
+    if let Some(message) = batch {
+        enqueue_or_process(message, env).await?;
+    }
     Ok(())
 }
 
-/// Process a single (possibly already-batched) message immediately.
-pub async fn process_inbound_immediate(msg: &InboundMessage, env: &Env) -> Result<()> {
+/// Enqueue a merged inbound batch onto `REPLY_QUEUE`. Falls back to immediate
+/// in-process execution for version previews, missing bindings, or failed
+/// enqueue attempts. Both paths use the same delivery reservation.
+async fn enqueue_or_process(msg: InboundMessage, env: &Env) -> Result<()> {
+    let job = ReplyQueueJob {
+        batch_id: msg.id.clone(),
+        message: msg,
+    };
+    // Version previews can produce queue messages but cannot consume them.
+    if env
+        .var("ENVIRONMENT")
+        .is_ok_and(|value| value.to_string() == "preview")
+    {
+        return process_queued_reply(&job, env).await;
+    }
+    match env.queue("REPLY_QUEUE") {
+        Ok(queue) => {
+            if let Err(e) = queue.send(&job).await {
+                console_log!(
+                    "REPLY_QUEUE send failed for batch_id={}, falling back to immediate: {:?}",
+                    job.batch_id,
+                    e
+                );
+                process_queued_reply(&job, env).await?;
+            }
+        }
+        Err(_) => {
+            process_queued_reply(&job, env).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Process a single reply job. Pre-reservation errors, refunded AI failures,
+/// and explicit rate limits can be retried. Uncertain delivery is never retried.
+pub async fn process_queued_reply(job: &ReplyQueueJob, env: &Env) -> Result<()> {
+    if job.batch_id.is_empty() || job.batch_id != job.message.id {
+        return Err(Error::from("Invalid reply queue batch ID"));
+    }
     let db = env.d1("DB")?;
-    handle_auto_reply(msg, &db, env).await
+    handle_auto_reply(&job.message, &db, env, &job.batch_id).await
 }
 
 fn wait_seconds_to_ms(wait_seconds: f64) -> u64 {
@@ -117,10 +178,9 @@ fn sort_and_parse_pending_rows(rows: Vec<serde_json::Value>) -> Vec<InboundMessa
 
 async fn buffer_and_flush(
     db: &D1Database,
-    env: &Env,
     msg: &InboundMessage,
     wait_ms: u64,
-) -> Result<()> {
+) -> Result<Option<InboundMessage>> {
     let row_id = generate_id();
     let batch_key = format!(
         "{}:{}:{}",
@@ -157,7 +217,7 @@ async fn buffer_and_flush(
 
     let Some(earliest_row) = earliest else {
         // Another flusher already drained this batch before our SELECT.
-        return Ok(());
+        return Ok(None);
     };
     let earliest_id = earliest_row
         .get("id")
@@ -179,7 +239,7 @@ async fn buffer_and_flush(
             sleep_ms(ms).await;
         }
         BatchAction::LetLeaderFlush => {
-            return Ok(());
+            return Ok(None);
         }
         BatchAction::FlushImmediately => {}
     }
@@ -198,11 +258,7 @@ async fn buffer_and_flush(
         .results::<serde_json::Value>()?;
 
     let pending = sort_and_parse_pending_rows(rows);
-    let Some(synth) = merge_inbound_batch(&pending) else {
-        return Ok(());
-    };
-
-    process_inbound_immediate(&synth, env).await
+    Ok(merge_inbound_batch(&pending))
 }
 
 pub(crate) fn merge_inbound_batch(pending: &[InboundMessage]) -> Option<InboundMessage> {
@@ -241,8 +297,18 @@ pub(crate) fn merge_inbound_batch(pending: &[InboundMessage]) -> Option<InboundM
 ///   7. Deduct 1 credit (`billing::try_deduct`) for every reply (rule-matched or AI).
 ///   8. Generate AI reply (or use matched rule text), run handoff + risk gate, send reply,
 ///      log `canned_reply` / `auto_reply`, and update the conversation session.
-///      Restore credit on AI failure, empty reply, or channel send failure.
-async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> Result<()> {
+///      Restore credit on AI failure, empty reply, or confirmed send rejection.
+async fn handle_auto_reply(
+    msg: &InboundMessage,
+    db: &D1Database,
+    env: &Env,
+    batch_id: &str,
+) -> Result<()> {
+    let outbound_msg_id = outbound_reply_message_id(batch_id);
+    if has_message(db, &outbound_msg_id).await? {
+        return Ok(());
+    }
+
     let info = match get_channel_reply_info(db, &msg.channel, &msg.channel_account_id).await? {
         Some(i) if i.config.enabled => i,
         _ => return Ok(()),
@@ -542,28 +608,17 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
     };
     let metered = tenant.plan.is_metered();
 
+    if !reserve_reply(db, &outbound_msg_id, msg, &conversation_id).await? {
+        return Ok(());
+    }
+
     // Deduct 1 credit BEFORE generating or sending any reply (1 credit = 1 reply).
     if !billing::try_deduct(db, &msg.tenant_id, metered).await? {
         console_log!(
             "Insufficient credits for tenant {}, skipping reply",
             msg.tenant_id
         );
-        if let Err(e) = save_message(
-            db,
-            &generate_id(),
-            &msg.channel,
-            MessageDirection::Outbound,
-            &msg.recipient,
-            &msg.sender,
-            &msg.tenant_id,
-            &msg.channel_account_id,
-            Some(MessageAction::NoCredits),
-            Some(conversation_id.as_str()),
-        )
-        .await
-        {
-            console_log!("Failed to log no_credits message: {:?}", e);
-        }
+        finish_reply(db, &outbound_msg_id, MessageAction::NoCredits.as_str()).await?;
         return Ok(());
     }
 
@@ -609,16 +664,13 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
                     Some(conversation_id.as_str()),
                 )
                 .await;
-                let _ = billing::restore_credit(db, &msg.tenant_id, metered).await;
-                return Ok(());
+                billing::restore_credit(db, &msg.tenant_id, metered).await?;
+                release_reply(db, &outbound_msg_id).await?;
+                return Err(e);
             }
         };
 
         let stripped = crate::prompt::detect_and_strip_handoff(&raw_reply);
-        if stripped.reply.is_empty() {
-            let _ = billing::restore_credit(db, &msg.tenant_id, metered).await;
-            return Ok(());
-        }
         (
             stripped.reply,
             stripped.handoff && matches!(handoff_mode, HandoffMode::None),
@@ -627,7 +679,8 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
     };
 
     if reply.is_empty() {
-        let _ = billing::restore_credit(db, &msg.tenant_id, metered).await;
+        billing::restore_credit(db, &msg.tenant_id, metered).await?;
+        finish_reply(db, &outbound_msg_id, "reply_empty").await?;
         return Ok(());
     }
 
@@ -677,23 +730,25 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
         sleep_ms(1000).await;
     }
 
-    if let Err(e) = channel::send_reply(env, msg, &reply, config.access_token.as_deref()).await {
-        console_log!("Auto-reply send error: {:?}", e);
-        let err_action = format!("send_error: {e}");
-        let _ = save_message_raw_action(
-            db,
-            &generate_id(),
-            &msg.channel,
-            MessageDirection::Outbound,
-            &msg.recipient,
-            &msg.sender,
-            &msg.tenant_id,
-            &msg.channel_account_id,
-            Some(err_action.as_str()),
-            Some(conversation_id.as_str()),
-        )
-        .await;
-        let _ = billing::restore_credit(db, &msg.tenant_id, metered).await;
+    if let Err(error) = channel::send_reply(env, msg, &reply, config.access_token.as_deref()).await
+    {
+        console_log!("Auto-reply send error for batch_id={}: {:?}", msg.id, error);
+        let (definitely_unsent, retry) = match &error {
+            WhatsAppSendError::DeliveryUnknown(_) => (false, false),
+            WhatsAppSendError::Rejected { status, .. } => (true, *status == 429),
+            WhatsAppSendError::NotSent(_) => (true, false),
+        };
+
+        if definitely_unsent {
+            billing::restore_credit(db, &msg.tenant_id, metered).await?;
+            if retry {
+                release_reply(db, &outbound_msg_id).await?;
+                return Err(error.into_error());
+            }
+            finish_reply(db, &outbound_msg_id, "reply_dispatch_rejected").await?;
+        } else {
+            finish_reply(db, &outbound_msg_id, "reply_dispatch_unknown").await?;
+        }
         return Ok(());
     }
 
@@ -709,20 +764,7 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
     } else {
         MessageAction::AutoReply
     };
-    if let Err(e) = save_message(
-        db,
-        &generate_id(),
-        &msg.channel,
-        MessageDirection::Outbound,
-        &msg.recipient,
-        &msg.sender,
-        &msg.tenant_id,
-        &msg.channel_account_id,
-        Some(action),
-        Some(conversation_id.as_str()),
-    )
-    .await
-    {
+    if let Err(e) = finish_reply(db, &outbound_msg_id, action.as_str()).await {
         console_log!("Failed to log outbound message: {:?}", e);
     }
 
@@ -1196,12 +1238,42 @@ mod history_tests {
         assert_eq!(wait_seconds_to_ms(-1.0), 0);
         assert_eq!(wait_seconds_to_ms(f64::NAN), 0);
         assert_eq!(wait_seconds_to_ms(f64::INFINITY), 0);
-        assert_eq!(wait_seconds_to_ms(default_wait_seconds()), 750);
+        assert_eq!(wait_seconds_to_ms(default_wait_seconds()), 250);
+        assert_eq!(wait_seconds_to_ms(0.25), 250);
         assert_eq!(wait_seconds_to_ms(0.75), 750);
         assert_eq!(wait_seconds_to_ms(1.5), 1500);
-        assert_eq!(wait_seconds_to_ms(0.25), 250);
-        assert_eq!(wait_seconds_to_ms(30.0), 30_000);
-        assert_eq!(wait_seconds_to_ms(99.0), 30_000);
+        assert_eq!(wait_seconds_to_ms(5.0), 5_000);
+        assert_eq!(wait_seconds_to_ms(30.0), 5_000);
+        assert_eq!(wait_seconds_to_ms(99.0), 5_000);
+    }
+
+    #[test]
+    fn reply_queue_job_round_trips_json_and_idempotency_key() {
+        let job = ReplyQueueJob {
+            batch_id: "wamid.HBgM123".into(),
+            message: InboundMessage {
+                id: "wamid.HBgM123".into(),
+                channel: Channel::WhatsApp,
+                sender: "919820012345".into(),
+                sender_name: Some("Riya".into()),
+                recipient: "919820099999".into(),
+                reply_to: "919820012345".into(),
+                body: "Hi\nAre you open?".into(),
+                has_attachment: false,
+                tenant_id: "tenant-1".into(),
+                channel_account_id: "wa-1".into(),
+                raw_metadata: serde_json::json!({"phone_number_id": "pn-1"}),
+            },
+        };
+
+        let json = serde_json::to_string(&job).unwrap();
+        let parsed: ReplyQueueJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.batch_id, "wamid.HBgM123");
+        assert_eq!(parsed.message.body, "Hi\nAre you open?");
+        assert_eq!(
+            outbound_reply_message_id(&parsed.batch_id),
+            "reply:wamid.HBgM123"
+        );
     }
 
     #[test]

@@ -3,6 +3,32 @@ use worker::*;
 pub const DEFAULT_HANDOVER_TEMPLATE_NAME: &str = "replybots_handover_alert";
 pub const DEFAULT_HANDOVER_TEMPLATE_LANG: &str = "en";
 
+#[derive(Debug)]
+pub enum WhatsAppSendError {
+    NotSent(Error),
+    Rejected { status: u16, error: Error },
+    DeliveryUnknown(Error),
+}
+
+impl WhatsAppSendError {
+    pub fn into_error(self) -> Error {
+        match self {
+            Self::NotSent(error) | Self::Rejected { error, .. } | Self::DeliveryUnknown(error) => {
+                error
+            }
+        }
+    }
+}
+
+fn classify_dispatch_error(status: u16, error: Error) -> WhatsAppSendError {
+    // A timeout or upstream failure can happen after Meta accepted the request.
+    if (400..500).contains(&status) && status != 408 {
+        WhatsAppSendError::Rejected { status, error }
+    } else {
+        WhatsAppSendError::DeliveryUnknown(error)
+    }
+}
+
 /// Send a WhatsApp message via Meta Graph API
 pub async fn send_whatsapp_message(
     access_token: &str,
@@ -10,6 +36,17 @@ pub async fn send_whatsapp_message(
     to: &str,
     text: &str,
 ) -> Result<()> {
+    dispatch_whatsapp_reply(access_token, phone_number_id, to, text)
+        .await
+        .map_err(WhatsAppSendError::into_error)
+}
+
+pub async fn dispatch_whatsapp_reply(
+    access_token: &str,
+    phone_number_id: &str,
+    to: &str,
+    text: &str,
+) -> std::result::Result<(), WhatsAppSendError> {
     let payload = serde_json::json!({
         "messaging_product": "whatsapp",
         "to": to,
@@ -18,7 +55,7 @@ pub async fn send_whatsapp_message(
             "body": text
         }
     });
-    post_whatsapp_messages(access_token, phone_number_id, &payload).await
+    dispatch_whatsapp_messages(access_token, phone_number_id, &payload).await
 }
 
 /// Send a WhatsApp template message via Meta Graph API (e.g. Utility template
@@ -252,6 +289,16 @@ async fn post_whatsapp_messages(
     phone_number_id: &str,
     payload: &serde_json::Value,
 ) -> Result<()> {
+    dispatch_whatsapp_messages(access_token, phone_number_id, payload)
+        .await
+        .map_err(WhatsAppSendError::into_error)
+}
+
+async fn dispatch_whatsapp_messages(
+    access_token: &str,
+    phone_number_id: &str,
+    payload: &serde_json::Value,
+) -> std::result::Result<(), WhatsAppSendError> {
     let url = format!(
         "https://graph.facebook.com/{}/{}/messages",
         crate::META_API_VERSION,
@@ -259,8 +306,12 @@ async fn post_whatsapp_messages(
     );
 
     let headers = Headers::new();
-    headers.set("Authorization", &format!("Bearer {}", access_token))?;
-    headers.set("Content-Type", "application/json")?;
+    headers
+        .set("Authorization", &format!("Bearer {}", access_token))
+        .map_err(WhatsAppSendError::NotSent)?;
+    headers
+        .set("Content-Type", "application/json")
+        .map_err(WhatsAppSendError::NotSent)?;
 
     let request = Request::new_with_init(
         &url,
@@ -268,17 +319,20 @@ async fn post_whatsapp_messages(
             .with_method(Method::Post)
             .with_headers(headers)
             .with_body(Some(wasm_bindgen::JsValue::from_str(&payload.to_string()))),
-    )?;
+    )
+    .map_err(WhatsAppSendError::NotSent)?;
 
-    let mut response = Fetch::Request(request).send().await?;
+    let mut response = Fetch::Request(request)
+        .send()
+        .await
+        .map_err(WhatsAppSendError::DeliveryUnknown)?;
 
-    if !response.status_code().to_string().starts_with('2') {
-        let status = response.status_code();
+    let status = response.status_code();
+    if !(200..300).contains(&status) {
         let err_body = response.text().await.unwrap_or_default();
         let snippet: String = err_body.chars().take(240).collect();
-        return Err(Error::from(format!(
-            "WhatsApp API error (HTTP {status}): {snippet}"
-        )));
+        let error = Error::from(format!("WhatsApp API error (HTTP {status}): {snippet}"));
+        return Err(classify_dispatch_error(status, error));
     }
 
     Ok(())
@@ -287,6 +341,22 @@ async fn post_whatsapp_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_error_distinguishes_rejection_from_unknown_delivery() {
+        for status in [400, 401, 403, 429] {
+            assert!(matches!(
+                classify_dispatch_error(status, Error::from("rejected")),
+                WhatsAppSendError::Rejected { status: actual, .. } if actual == status
+            ));
+        }
+        for status in [408, 500, 502, 504] {
+            assert!(matches!(
+                classify_dispatch_error(status, Error::from("delivery unknown")),
+                WhatsAppSendError::DeliveryUnknown(_)
+            ));
+        }
+    }
 
     #[test]
     fn build_template_payload_with_body_and_button_url_param() {

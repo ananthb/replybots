@@ -2,6 +2,7 @@ use worker::*;
 
 use crate::helpers::generate_id;
 use crate::types::*;
+use crate::whatsapp::{dispatch_whatsapp_reply, WhatsAppSendError};
 
 /// Parse WhatsApp webhook change into InboundMessages.
 pub fn parse_inbound(change: &WebhookChange, account: &WhatsAppAccount) -> Vec<InboundMessage> {
@@ -61,24 +62,25 @@ pub async fn send_reply(
     to: &str,
     body: &str,
     account_token: Option<&str>,
-) -> Result<()> {
+) -> std::result::Result<(), WhatsAppSendError> {
     let phone_number_id = metadata
         .get("phone_number_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let tokens = resolve_tokens(env, account_token);
     let Some((first, rest)) = tokens.split_first() else {
-        return crate::whatsapp::send_whatsapp_message("", phone_number_id, to, body).await;
+        return dispatch_whatsapp_reply("", phone_number_id, to, body).await;
     };
 
-    let mut last_err =
-        match crate::whatsapp::send_whatsapp_message(first, phone_number_id, to, body).await {
-            Ok(()) => return Ok(()),
-            Err(e) => e,
-        };
+    let mut last_err = match dispatch_whatsapp_reply(first, phone_number_id, to, body).await {
+        Ok(()) => return Ok(()),
+        Err(e @ WhatsAppSendError::DeliveryUnknown(_)) => return Err(e),
+        Err(e) => e,
+    };
     for tok in rest {
-        match crate::whatsapp::send_whatsapp_message(tok, phone_number_id, to, body).await {
+        match dispatch_whatsapp_reply(tok, phone_number_id, to, body).await {
             Ok(()) => return Ok(()),
+            Err(e @ WhatsAppSendError::DeliveryUnknown(_)) => return Err(e),
             Err(e) => last_err = e,
         }
     }

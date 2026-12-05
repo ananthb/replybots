@@ -66,6 +66,20 @@ class_name = "TenantEventsDO"
 tag = "v1"
 new_sqlite_classes = ["TenantEventsDO"]
 
+# ============================================================================
+# Queue for asynchronous reply generation and WhatsApp dispatch.
+# ============================================================================
+[[queues.producers]]
+binding = "REPLY_QUEUE"
+queue = "replybots-replies"
+
+[[queues.consumers]]
+queue = "replybots-replies"
+max_batch_size = 5
+max_batch_timeout = 1
+max_retries = 2
+dead_letter_queue = "replybots-replies-dlq"
+
 # `keep_vars = true` above preserves Cloudflare Dashboard variables across
 # deploys (`PUBLIC_BASE_URL`, `META_APP_ID`, `WHATSAPP_SIGNUP_CONFIG_ID`,
 # `RAZORPAY_KEY_ID`, etc.) so `wrangler.toml` stays portable for forks.

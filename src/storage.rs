@@ -631,6 +631,63 @@ pub async fn update_message_conversation_id(
     Ok(())
 }
 
+/// Skip reply jobs whose reservation or final result already exists.
+pub async fn has_message(db: &D1Database, id: &str) -> Result<bool> {
+    let row = db
+        .prepare("SELECT 1 AS found FROM messages WHERE id = ? LIMIT 1")
+        .bind(&[id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Reserve a reply before charging or dispatching. A duplicate job cannot
+/// insert the same ID, even while the original delivery is still in progress.
+pub async fn reserve_reply(
+    db: &D1Database,
+    id: &str,
+    msg: &InboundMessage,
+    conversation_id: &str,
+) -> Result<bool> {
+    let inserted = db
+        .prepare(
+            "INSERT INTO messages
+                 (id, channel, direction, sender, recipient, tenant_id,
+                  channel_account_id, action_taken, conversation_id)
+             VALUES (?, ?, 'outbound', ?, ?, ?, ?, 'reply_dispatch_pending', ?)
+             ON CONFLICT(id) DO NOTHING
+             RETURNING id",
+        )
+        .bind(&[
+            id.into(),
+            msg.channel.as_str().into(),
+            msg.recipient.as_str().into(),
+            msg.sender.as_str().into(),
+            msg.tenant_id.as_str().into(),
+            msg.channel_account_id.as_str().into(),
+            conversation_id.into(),
+        ])?
+        .first::<String>(Some("id"))
+        .await?;
+    Ok(inserted.is_some())
+}
+
+pub async fn release_reply(db: &D1Database, id: &str) -> Result<()> {
+    db.prepare("DELETE FROM messages WHERE id = ? AND action_taken = 'reply_dispatch_pending'")
+        .bind(&[id.into()])?
+        .run()
+        .await?;
+    Ok(())
+}
+
+pub async fn finish_reply(db: &D1Database, id: &str, action: &str) -> Result<()> {
+    db.prepare("UPDATE messages SET action_taken = ? WHERE id = ? AND action_taken = 'reply_dispatch_pending'")
+        .bind(&[action.into(), id.into()])?
+        .run()
+        .await?;
+    Ok(())
+}
+
 // ============================================================================
 // Conversation Sessions (D1)
 // ============================================================================

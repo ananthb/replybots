@@ -43,6 +43,21 @@ function generateBindingsAndEnv() {
   const d1Name = wrangler.match(/\[\[d1_databases\]\][\s\S]*?database_name\s*=\s*"([^"]+)"/)?.[1] ?? 'replybots';
   const aiBinding = wrangler.match(/\[ai\]\s*\nbinding\s*=\s*"([^"]+)"/m)?.[1] ?? 'AI';
   const emailBinding = wrangler.match(/\[\[send_email\]\]\s*\nname\s*=\s*"([^"]+)"/m)?.[1] ?? 'EMAIL';
+  const queueProducers = [
+    ...wrangler.matchAll(
+      /\[\[queues\.producers\]\]\s*\nbinding\s*=\s*"([^"]+)"\s*\nqueue\s*=\s*"([^"]+)"/g,
+    ),
+  ].map((m) => ({ binding: m[1], queue: m[2] }));
+  const queueConsumers = [
+    ...wrangler.matchAll(
+      /\[\[queues\.consumers\]\]\s*\nqueue\s*=\s*"([^"]+)"([\s\S]*?)(?:\n\[|\n#|$)/g,
+    ),
+  ].map((m) => {
+    const body = m[2];
+    const dlq = body.match(/dead_letter_queue\s*=\s*"([^"]+)"/)?.[1];
+    const retries = body.match(/max_retries\s*=\s*(\d+)/)?.[1];
+    return { queue: m[1], dlq, retries };
+  });
 
   // Extract [vars] section
   const varsSection = wrangler.match(/\[vars\]\s*\n([\s\S]*?)(?:\n\[|$)/)?.[1] ?? '';
@@ -104,6 +119,17 @@ function generateBindingsAndEnv() {
     `| \`${d1Binding}\` | D1 Database | \`database_name = "${d1Name}"\` |`,
     `| \`${aiBinding}\` | Workers AI | Reply generation, injection & safety guardrails |`,
     `| \`${emailBinding}\` | Send Email | Outbound platform-to-tenant handoff alerts |`,
+    ...queueProducers.map((q) => `| \`${q.binding}\` | Queue Producer | \`queue = "${q.queue}"\` |`),
+    ...queueConsumers.map((q) => {
+      const details = [
+        `\`queue = "${q.queue}"\``,
+        q.retries ? `\`max_retries = ${q.retries}\`` : null,
+        q.dlq ? `\`dead_letter_queue = "${q.dlq}"\`` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      return `| — | Queue Consumer | ${details} |`;
+    }),
     `| — | Static Assets | \`directory = "${assetsDir}"\` |`,
     '',
     '## Environment Variables (`[vars]`)',
