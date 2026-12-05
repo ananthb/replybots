@@ -1,4 +1,4 @@
-module Page.Dashboard exposing (Model, Msg, Tab(..), init, subscriptions, switchTab, update, view)
+module Page.Dashboard exposing (Model, Msg, Tab(..), hasNotificationEmail, init, isValidEmail, subscriptions, switchTab, update, view)
 
 {-| The signed-in app: WhatsApp bots, prepaid credits, settings.
 
@@ -87,9 +87,35 @@ emptySettingsForm =
     }
 
 
+isValidEmail : String -> Bool
+isValidEmail raw =
+    let
+        trimmed =
+            String.trim raw
+
+        isWhitespace c =
+            c == ' ' || c == '\t' || c == '\n' || c == '\u{000D}' || c == '\u{000B}' || c == '\u{000C}'
+    in
+    String.length trimmed
+        <= 254
+        && not (String.any isWhitespace trimmed)
+        && not (String.contains ".." trimmed)
+        && (case String.split "@" trimmed of
+                [ local, domain ] ->
+                    not (String.isEmpty local)
+                        && not (String.isEmpty domain)
+                        && String.contains "." domain
+                        && not (String.startsWith "." domain)
+                        && not (String.endsWith "." domain)
+
+                _ ->
+                    False
+           )
+
+
 hasNotificationEmail : List String -> Bool
 hasNotificationEmail emails =
-    List.any (not << String.isEmpty << String.trim) emails
+    List.any isValidEmail emails
 
 
 formFromSettings : Api.SettingsView -> SettingsForm
@@ -150,11 +176,14 @@ init key tab maybeEditId notificationPermission initialError =
             , connectingMeta = False
             , notice = Maybe.map (\msg -> ( "error", msg )) initialError
             }
+
+        ( fetchedModel, fetchCmd ) =
+            fetchFor tab model
     in
-    ( model
+    ( fetchedModel
     , Cmd.batch
         [ Ports.connectEvents True
-        , fetchFor tab model
+        , fetchCmd
         ]
     )
 
@@ -169,7 +198,7 @@ fetchConversationsCmd pageIdx includeExpired =
         GotConversations
 
 
-fetchFor : Tab -> Model -> Cmd Msg
+fetchFor : Tab -> Model -> ( Model, Cmd Msg )
 fetchFor tab model =
     let
         conversationsCmd =
@@ -179,44 +208,39 @@ fetchFor tab model =
             else
                 Cmd.none
 
-        settingsCmd =
+        ( settingsCmd, nextSettings ) =
             if RemoteData.isNotAsked model.settings then
-                Api.getSettings GotSettings
+                ( Api.getSettings GotSettings, Loading )
 
             else
-                Cmd.none
+                ( Cmd.none, model.settings )
+
+        ( channelsCmd, nextChannels ) =
+            if tab == Bots && RemoteData.isNotAsked model.channels then
+                ( Api.getWhatsApp GotChannels, Loading )
+
+            else
+                ( Cmd.none, model.channels )
+
+        ( billingCmd, nextBilling ) =
+            if (tab == Bots || tab == Billing) && RemoteData.isNotAsked model.billing then
+                ( Api.getBilling GotBilling, Loading )
+
+            else
+                ( Cmd.none, model.billing )
     in
-    Cmd.batch
+    ( { model
+        | settings = nextSettings
+        , channels = nextChannels
+        , billing = nextBilling
+      }
+    , Cmd.batch
         [ conversationsCmd
         , settingsCmd
-        , case tab of
-            Bots ->
-                Cmd.batch
-                    [ if RemoteData.isNotAsked model.channels then
-                        Api.getWhatsApp GotChannels
-
-                      else
-                        Cmd.none
-                    , if RemoteData.isNotAsked model.billing then
-                        Api.getBilling GotBilling
-
-                      else
-                        Cmd.none
-                    ]
-
-            Conversations ->
-                Cmd.none
-
-            Billing ->
-                if RemoteData.isNotAsked model.billing then
-                    Api.getBilling GotBilling
-
-                else
-                    Cmd.none
-
-            Settings ->
-                Cmd.none
+        , channelsCmd
+        , billingCmd
         ]
+    )
 
 
 switchTab : Tab -> Maybe String -> Model -> ( Model, Cmd Msg )
@@ -327,7 +351,7 @@ update msg model =
                         , verifying = Nothing
                     }
             in
-            ( nextModel, fetchFor tab nextModel )
+            fetchFor tab nextModel
 
         GotChannels result ->
             let
@@ -1023,7 +1047,7 @@ update msg model =
             ( { model | saving = True, notice = Nothing }
             , Api.saveNotifications
                 { enabled = model.settingsForm.notificationsEnabled
-                , handoffEmail = model.settingsForm.handoffEmail && not (List.isEmpty cleanedEmails)
+                , handoffEmail = model.settingsForm.handoffEmail && hasNotificationEmail cleanedEmails
                 , emails = cleanedEmails
                 , handoffWhatsapp = model.settingsForm.handoffWhatsapp
                 , handoffWebPush = model.settingsForm.handoffWebPush
@@ -2390,7 +2414,7 @@ notificationsCard model =
                             "notification_email_" ++ String.fromInt idx
                     in
                     div [ class "email-row" ]
-                        [ Ui.field
+                        [ Ui.fieldWith
                             { id = fieldId
                             , label =
                                 if idx == 0 then
@@ -2398,6 +2422,7 @@ notificationsCard model =
 
                                 else
                                     "Additional email #" ++ String.fromInt (idx + 1)
+                            , inputType = "email"
                             , value = addr
                             , hint = ""
                             , required = False
@@ -2509,7 +2534,7 @@ notificationsCard model =
 
                   else
                     p [ class "hint hint-warn" ]
-                        [ text "Add at least one email address to enable email notifications." ]
+                        [ text "Add an email address to enable email notifications." ]
                 , div [ class "email-list" ] emailRows
                 , div [ class "card-actions" ]
                     [ Html.button
