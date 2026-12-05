@@ -552,7 +552,7 @@ hero authBusy demo model =
     in
     section [ class "hero" ]
         [ h1 []
-            (text "Smart front desk assistant for "
+            (text "Automatic replies for "
                 :: (if model.reducedMotion then
                         [ Keyed.node "span"
                             [ class "hero-word" ]
