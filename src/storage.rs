@@ -484,10 +484,10 @@ pub async fn delete_tenant_data(db: &D1Database, tenant_id: &str) -> Result<()> 
         }
     }
 
-    let prefix = format!("convsession:{tenant_id}:%");
+    let (lower, upper) = colon_prefix_range(&format!("convsession:{tenant_id}:"));
     if let Err(e) = db
-        .prepare("DELETE FROM conversation_sessions WHERE session_key LIKE ?")
-        .bind(&[prefix.as_str().into()])?
+        .prepare("DELETE FROM conversation_sessions WHERE session_key >= ? AND session_key < ?")
+        .bind(&[lower.as_str().into(), upper.as_str().into()])?
         .run()
         .await
     {
@@ -629,13 +629,30 @@ fn conversation_session_key(
     format!("convsession:{tenant_id}:{channel_str}:{channel_account_id}:{key_hash}")
 }
 
-fn channel_account_session_prefix(
+/// Convert a colon-terminated key prefix into an inclusive lower bound and
+/// exclusive upper bound for a `session_key >= ? AND session_key < ?` range
+/// scan.
+///
+/// Cloudflare D1 enforces a 50-byte `SQLITE_MAX_LIKE_PATTERN_LENGTH` limit,
+/// which causes `LIKE 'convsession:<uuid>:...'` queries to fail with
+/// `LIKE or GLOB pattern too complex`. A B-tree range scan avoids `LIKE`
+/// entirely and uses the `session_key` primary key index.
+fn colon_prefix_range(prefix: &str) -> (String, String) {
+    debug_assert!(prefix.ends_with(':'));
+    let mut upper = prefix[..prefix.len() - 1].to_string();
+    upper.push(';'); // ASCII ':' (0x3A) + 1 == ';' (0x3B)
+    (prefix.to_string(), upper)
+}
+
+fn channel_account_session_range(
     tenant_id: &str,
     channel: &Channel,
     channel_account_id: &str,
-) -> String {
+) -> (String, String) {
     let channel_str = channel.as_str();
-    format!("convsession:{tenant_id}:{channel_str}:{channel_account_id}:%")
+    colon_prefix_range(&format!(
+        "convsession:{tenant_id}:{channel_str}:{channel_account_id}:"
+    ))
 }
 
 /// Delete all conversation sessions (including active handoff cooldowns) for a
@@ -647,9 +664,9 @@ pub async fn clear_channel_account_sessions(
     channel: &Channel,
     channel_account_id: &str,
 ) -> Result<()> {
-    let prefix = channel_account_session_prefix(tenant_id, channel, channel_account_id);
-    db.prepare("DELETE FROM conversation_sessions WHERE session_key LIKE ?")
-        .bind(&[prefix.as_str().into()])?
+    let (lower, upper) = channel_account_session_range(tenant_id, channel, channel_account_id);
+    db.prepare("DELETE FROM conversation_sessions WHERE session_key >= ? AND session_key < ?")
+        .bind(&[lower.as_str().into(), upper.as_str().into()])?
         .run()
         .await?;
     Ok(())
@@ -742,7 +759,7 @@ pub async fn get_account_stats(
     channel: &Channel,
     channel_account_id: &str,
 ) -> Result<AccountStats> {
-    let prefix = channel_account_session_prefix(tenant_id, channel, channel_account_id);
+    let (lower, upper) = channel_account_session_range(tenant_id, channel, channel_account_id);
     let now = now_epoch_secs();
     let sess_row = db
         .prepare(
@@ -750,9 +767,13 @@ pub async fn get_account_stats(
                COUNT(*) AS active_sessions,
                COALESCE(SUM(CASE WHEN json_extract(session_json, '$.handoff') IS NOT NULL THEN 1 ELSE 0 END), 0) AS pending_handovers
              FROM conversation_sessions
-             WHERE session_key LIKE ? AND expires_at > ?",
+             WHERE session_key >= ? AND session_key < ? AND expires_at > ?",
         )
-        .bind(&[prefix.as_str().into(), JsValue::from(now as f64)])?
+        .bind(&[
+            lower.as_str().into(),
+            upper.as_str().into(),
+            JsValue::from(now as f64),
+        ])?
         .first::<serde_json::Value>(None)
         .await?;
 
@@ -850,17 +871,21 @@ pub async fn list_pending_handovers(
     db: &D1Database,
     tenant_id: &str,
 ) -> Result<Vec<PendingHandoverRecord>> {
-    let prefix = format!("convsession:{tenant_id}:whatsapp:%");
+    let (lower, upper) = colon_prefix_range(&format!("convsession:{tenant_id}:whatsapp:"));
     let now = now_epoch_secs();
     let rows = db
         .prepare(
             "SELECT session_key, session_json
              FROM conversation_sessions
-             WHERE session_key LIKE ?
+             WHERE session_key >= ? AND session_key < ?
                AND expires_at > ?
                AND json_extract(session_json, '$.handoff') IS NOT NULL",
         )
-        .bind(&[prefix.as_str().into(), JsValue::from(now as f64)])?
+        .bind(&[
+            lower.as_str().into(),
+            upper.as_str().into(),
+            JsValue::from(now as f64),
+        ])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -912,29 +937,30 @@ pub async fn list_pending_handovers(
     Ok(records)
 }
 
-fn handover_resolve_patterns(tenant_id: &str, handover_id: &str) -> (String, String) {
-    (
-        format!("convsession:{tenant_id}:whatsapp:%"),
-        format!("convsession:{tenant_id}:whatsapp:%:{handover_id}"),
-    )
+fn handover_resolve_bounds(tenant_id: &str, handover_id: &str) -> (String, String, String) {
+    let (lower, upper) = colon_prefix_range(&format!("convsession:{tenant_id}:whatsapp:"));
+    let suffix = format!(":{handover_id}");
+    (lower, upper, suffix)
 }
 
 /// Clear a pending handover by deleting its `conversation_sessions` row so the
 /// bot resumes normal replies immediately.
 pub async fn resolve_handover(db: &D1Database, tenant_id: &str, handover_id: &str) -> Result<()> {
-    let (tenant_prefix, key_suffix_pattern) = handover_resolve_patterns(tenant_id, handover_id);
+    let (lower, upper, suffix) = handover_resolve_bounds(tenant_id, handover_id);
     db.prepare(
         "DELETE FROM conversation_sessions
-         WHERE session_key LIKE ?
+         WHERE session_key >= ? AND session_key < ?
            AND (
              json_extract(session_json, '$.conversation_id') = ?
-             OR session_key LIKE ?
+             OR substr(session_key, -length(?)) = ?
            )",
     )
     .bind(&[
-        tenant_prefix.as_str().into(),
+        lower.as_str().into(),
+        upper.as_str().into(),
         handover_id.into(),
-        key_suffix_pattern.as_str().into(),
+        suffix.as_str().into(),
+        suffix.as_str().into(),
     ])?
     .run()
     .await?;
@@ -1093,22 +1119,79 @@ pub async fn save_tenant_billing(
 mod tests {
     use super::*;
 
+    fn in_range(key: &str, lower: &str, upper: &str) -> bool {
+        key >= lower && key < upper
+    }
+
     #[test]
-    fn channel_account_session_prefix_scopes_to_exact_tenant_and_account() {
-        let prefix = channel_account_session_prefix("t-1", &Channel::WhatsApp, "wa-1");
-        assert_eq!(prefix, "convsession:t-1:whatsapp:wa-1:%");
-        let lit = prefix.strip_suffix('%').unwrap();
+    fn colon_prefix_range_handles_full_uuids_and_boundaries() {
+        let tenant = "550e8400-e29b-41d4-a716-446655440000";
+        let other_tenant = "550e8400-e29b-41d4-a716-446655440001";
+        let account = "987654321012345";
+        let prefix = format!("convsession:{tenant}:whatsapp:{account}:");
+        assert!(
+            prefix.len() > 50,
+            "prefix must exceed D1's 50-byte LIKE cap"
+        );
+
+        let (lower, upper) = colon_prefix_range(&prefix);
+        assert_eq!(lower, prefix);
+        assert_eq!(upper, format!("convsession:{tenant}:whatsapp:{account};"));
+
+        let same_account = conversation_session_key(tenant, &Channel::WhatsApp, account, "cust-42");
+        assert!(in_range(&same_account, &lower, &upper));
+
+        // Prefix-similar account ids (both below ':' like '0' and above ':' like 'a' or ';')
+        // must NOT match.
+        let digit_suffix_account = conversation_session_key(
+            tenant,
+            &Channel::WhatsApp,
+            &format!("{account}0"),
+            "cust-42",
+        );
+        assert!(!in_range(&digit_suffix_account, &lower, &upper));
+
+        let alpha_suffix_account = conversation_session_key(
+            tenant,
+            &Channel::WhatsApp,
+            &format!("{account}a"),
+            "cust-42",
+        );
+        assert!(!in_range(&alpha_suffix_account, &lower, &upper));
+
+        let semicolon_account = conversation_session_key(
+            tenant,
+            &Channel::WhatsApp,
+            &format!("{account};"),
+            "cust-42",
+        );
+        assert!(!in_range(&semicolon_account, &lower, &upper));
+
+        // Different tenant with same account id must NOT match.
+        let other_tenant_key =
+            conversation_session_key(other_tenant, &Channel::WhatsApp, account, "cust-42");
+        assert!(!in_range(&other_tenant_key, &lower, &upper));
+
+        // Exact upper bound is exclusive.
+        assert!(!in_range(&upper, &lower, &upper));
+    }
+
+    #[test]
+    fn channel_account_session_range_scopes_to_exact_tenant_and_account() {
+        let (lower, upper) = channel_account_session_range("t-1", &Channel::WhatsApp, "wa-1");
+        assert_eq!(lower, "convsession:t-1:whatsapp:wa-1:");
+        assert_eq!(upper, "convsession:t-1:whatsapp:wa-1;");
 
         let same_account = conversation_session_key("t-1", &Channel::WhatsApp, "wa-1", "cust-42");
-        assert!(same_account.starts_with(lit));
+        assert!(in_range(&same_account, &lower, &upper));
 
         // Prefix-similar account id must NOT match.
         let other_account = conversation_session_key("t-1", &Channel::WhatsApp, "wa-10", "cust-42");
-        assert!(!other_account.starts_with(lit));
+        assert!(!in_range(&other_account, &lower, &upper));
 
         // Different tenant with same account id must NOT match.
         let other_tenant = conversation_session_key("t-2", &Channel::WhatsApp, "wa-1", "cust-42");
-        assert!(!other_tenant.starts_with(lit));
+        assert!(!in_range(&other_tenant, &lower, &upper));
     }
 
     #[test]
@@ -1138,9 +1221,32 @@ mod tests {
     }
 
     #[test]
-    fn handover_resolve_patterns_scope_to_tenant() {
-        let (prefix, suffix) = handover_resolve_patterns("t-1", "conv-123");
-        assert_eq!(prefix, "convsession:t-1:whatsapp:%");
-        assert_eq!(suffix, "convsession:t-1:whatsapp:%:conv-123");
+    fn handover_resolve_bounds_scope_to_tenant_and_match_suffix() {
+        let tenant = "550e8400-e29b-41d4-a716-446655440000";
+        let key = conversation_session_key(tenant, &Channel::WhatsApp, "wa-99", "919820012345");
+        let (_, key_hash) = parse_whatsapp_session_key(&key, tenant).unwrap();
+
+        let (lower, upper, suffix) = handover_resolve_bounds(tenant, key_hash);
+        assert_eq!(lower, format!("convsession:{tenant}:whatsapp:"));
+        assert_eq!(upper, format!("convsession:{tenant}:whatsapp;"));
+        assert_eq!(suffix, format!(":{key_hash}"));
+
+        // SQLite `substr(session_key, -length(?)) = ?` matches the exact trailing `:{handover_id}`.
+        assert!(in_range(&key, &lower, &upper));
+        assert!(key.ends_with(&suffix));
+
+        // Partial hash without leading colon must NOT match.
+        let (_, _, partial_suffix) = handover_resolve_bounds(tenant, &key_hash[1..]);
+        assert!(!key.ends_with(&partial_suffix));
+
+        // Same hash under a different tenant is excluded by the range bounds.
+        let other_tenant_key = conversation_session_key(
+            "550e8400-e29b-41d4-a716-446655440001",
+            &Channel::WhatsApp,
+            "wa-99",
+            "919820012345",
+        );
+        assert!(other_tenant_key.ends_with(&suffix));
+        assert!(!in_range(&other_tenant_key, &lower, &upper));
     }
 }
