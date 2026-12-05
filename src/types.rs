@@ -564,8 +564,6 @@ pub struct NotificationConfig {
     pub emails: Vec<String>,
     #[serde(default)]
     pub handoff_whatsapp: bool,
-    #[serde(default)]
-    pub whatsapp_phones: Vec<String>,
     #[serde(default = "default_true")]
     pub handoff_web_push: bool,
 }
@@ -577,7 +575,6 @@ impl Default for NotificationConfig {
             handoff_email: true,
             emails: Vec::new(),
             handoff_whatsapp: false,
-            whatsapp_phones: Vec::new(),
             handoff_web_push: true,
         }
     }
@@ -1057,14 +1054,12 @@ mod tests {
         assert!(!parsed.handoff_email);
         assert!(parsed.handoff_whatsapp);
         assert!(parsed.handoff_web_push);
-        assert_eq!(parsed.whatsapp_phones, vec!["+919710946563"]);
 
         let custom = NotificationConfig {
             enabled: false,
             handoff_email: true,
             emails: vec!["owner@example.com".to_string()],
             handoff_whatsapp: true,
-            whatsapp_phones: vec!["+919710946563".to_string()],
             handoff_web_push: false,
         };
         let encoded = serde_json::to_string(&custom).unwrap();

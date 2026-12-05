@@ -18,11 +18,13 @@
 //! Idempotency: callers MUST guard with `HandoffState::notified`. This
 //! module fans out unconditionally.
 
+use std::collections::HashSet;
+
 use worker::*;
 
 use crate::email::send::{send_outbound, OutboundEmail};
-use crate::storage::{get_onboarding, get_tenant};
-use crate::types::Channel;
+use crate::storage::{get_onboarding, get_tenant, list_whatsapp_accounts};
+use crate::types::{Channel, WhatsAppAccount};
 
 const PREVIEW_LEN: usize = 200;
 const DEFAULT_PUBLIC_BASE_URL: &str = "https://replybots.io";
@@ -51,7 +53,7 @@ pub(crate) fn active_escalation_channels(cfg: &crate::types::NotificationConfig)
         return (false, false);
     }
     let send_email = cfg.handoff_email;
-    let send_whatsapp = cfg.handoff_whatsapp && !cfg.whatsapp_phones.is_empty();
+    let send_whatsapp = cfg.handoff_whatsapp;
     (send_email, send_whatsapp)
 }
 
@@ -105,7 +107,6 @@ pub async fn notify_human_requested(
             env,
             db,
             tenant_id,
-            &onboarding.notifications.whatsapp_phones,
             bot_display,
             bot_phone_number_id,
             bot_phone_digits,
@@ -321,7 +322,6 @@ async fn dispatch_whatsapp(
     env: &Env,
     db: &D1Database,
     tenant_id: &str,
-    whatsapp_phones: &[String],
     bot_display: &str,
     bot_phone_number_id: Option<&str>,
     bot_phone_digits: &str,
@@ -331,6 +331,25 @@ async fn dispatch_whatsapp(
     let Some(cfg) = resolve_notify_whatsapp_config(env) else {
         return Ok(());
     };
+
+    let accounts = list_whatsapp_accounts(db, tenant_id).await?;
+    let effective_bot_digits = if !bot_phone_digits.is_empty() {
+        bot_phone_digits.to_string()
+    } else {
+        extract_digits(bot_display)
+    };
+    let (recipients, skipped_self) = collect_whatsapp_recipients(
+        &accounts,
+        &cfg.phone_number_id,
+        bot_phone_number_id,
+        &effective_bot_digits,
+    );
+    for digits in skipped_self {
+        console_log!("Skipping WhatsApp admin alert to self ({digits}) for tenant {tenant_id}");
+    }
+    if recipients.is_empty() {
+        return Ok(());
+    }
 
     let public_base = env
         .var("PUBLIC_BASE_URL")
@@ -343,31 +362,10 @@ async fn dispatch_whatsapp(
         format_whatsapp_params(bot_display, customer_sender, reason);
     let fallback_text =
         format_whatsapp_fallback_text(bot_display, customer_sender, reason, &public_base);
-    let effective_bot_digits = if !bot_phone_digits.is_empty() {
-        bot_phone_digits.to_string()
-    } else {
-        extract_digits(bot_display)
-    };
 
     let mut ensured_template = false;
 
-    for phone in whatsapp_phones {
-        let recipient_digits = extract_digits(phone);
-        if recipient_digits.is_empty() {
-            continue;
-        }
-        if should_skip_self_recipient(
-            &recipient_digits,
-            &cfg.phone_number_id,
-            bot_phone_number_id,
-            &effective_bot_digits,
-        ) {
-            console_log!(
-                "Skipping WhatsApp admin alert to self ({recipient_digits}) for tenant {tenant_id}"
-            );
-            continue;
-        }
-
+    for recipient_digits in recipients {
         let refs = [
             body_params[0].as_str(),
             body_params[1].as_str(),
@@ -408,6 +406,57 @@ async fn dispatch_whatsapp(
     }
 
     Ok(())
+}
+
+/// Collect unique recipient phone numbers (digits only) from the tenant's
+/// registered WhatsApp accounts, skipping any account that shares the notify
+/// sender's `phone_number_id` or digits (Cloud API cannot message itself).
+fn collect_whatsapp_recipients(
+    accounts: &[WhatsAppAccount],
+    notify_phone_number_id: &str,
+    bot_phone_number_id: Option<&str>,
+    bot_digits: &str,
+) -> (Vec<String>, Vec<String>) {
+    let notify_sender_digits: HashSet<String> = accounts
+        .iter()
+        .filter(|a| !a.phone_number_id.is_empty() && a.phone_number_id == notify_phone_number_id)
+        .map(|a| extract_digits(&a.phone_number))
+        .filter(|d| !d.is_empty())
+        .collect();
+
+    let mut seen = HashSet::new();
+    let mut recipients = Vec::new();
+    let mut skipped_self = Vec::new();
+
+    for account in accounts {
+        let recipient_digits = extract_digits(&account.phone_number);
+        if !account.phone_number_id.is_empty() && account.phone_number_id == notify_phone_number_id
+        {
+            if !recipient_digits.is_empty() {
+                skipped_self.push(recipient_digits);
+            }
+            continue;
+        }
+        if recipient_digits.is_empty() {
+            continue;
+        }
+        if notify_sender_digits.contains(&recipient_digits)
+            || should_skip_self_recipient(
+                &recipient_digits,
+                notify_phone_number_id,
+                bot_phone_number_id,
+                bot_digits,
+            )
+        {
+            skipped_self.push(recipient_digits);
+            continue;
+        }
+        if seen.insert(recipient_digits.clone()) {
+            recipients.push(recipient_digits);
+        }
+    }
+
+    (recipients, skipped_self)
 }
 
 /// Extract ASCII digits from a phone string.
@@ -608,6 +657,49 @@ mod tests {
         ));
     }
 
+    fn make_account(id: &str, phone_number: &str, phone_number_id: &str) -> WhatsAppAccount {
+        WhatsAppAccount {
+            id: id.to_string(),
+            tenant_id: "t1".to_string(),
+            name: "Bot".to_string(),
+            phone_number: phone_number.to_string(),
+            phone_number_id: phone_number_id.to_string(),
+            waba_id: Some("waba-1".to_string()),
+            auto_reply: crate::types::ReplyConfig::default(),
+            canned_safety: crate::types::SafetyState::default(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn collect_whatsapp_recipients_deduplicates_and_skips_self() {
+        let accounts = vec![
+            make_account("a1", "+91 98200 11111", "pn-1"),
+            make_account("a2", "+919820011111", "pn-1-dup"),
+            make_account("a3", "+91 97109 46563", "pn-2"),
+            make_account("a4", "   ", "pn-empty"),
+        ];
+
+        // Dedicated platform notify sender reaches all unique registered numbers.
+        let (recipients, skipped) =
+            collect_whatsapp_recipients(&accounts, "pn-notify", Some("pn-1"), "919820011111");
+        assert_eq!(recipients, vec!["919820011111", "919710946563"]);
+        assert!(skipped.is_empty());
+
+        // When notify sender is one of the tenant's accounts, skip it and matching digits.
+        let (recipients, skipped) =
+            collect_whatsapp_recipients(&accounts, "pn-1", Some("pn-1"), "919820011111");
+        assert_eq!(recipients, vec!["919710946563"]);
+        assert_eq!(skipped, vec!["919820011111", "919820011111"]);
+
+        // When bot_phone_number_id is absent, matching bot_digits are still skipped.
+        let (recipients, skipped) =
+            collect_whatsapp_recipients(&accounts, "pn-notify", None, "919710946563");
+        assert_eq!(recipients, vec!["919820011111"]);
+        assert_eq!(skipped, vec!["919710946563"]);
+    }
+
     #[test]
     fn active_escalation_channels_blocks_all_when_master_disabled() {
         let disabled = crate::types::NotificationConfig {
@@ -615,7 +707,6 @@ mod tests {
             handoff_email: true,
             emails: vec!["owner@example.com".to_string()],
             handoff_whatsapp: true,
-            whatsapp_phones: vec!["+919710946563".to_string()],
             handoff_web_push: true,
         };
         assert_eq!(active_escalation_channels(&disabled), (false, false));
@@ -626,17 +717,13 @@ mod tests {
         };
         assert_eq!(active_escalation_channels(&both_on), (true, true));
 
-        let whatsapp_without_phones = crate::types::NotificationConfig {
+        let whatsapp_only = crate::types::NotificationConfig {
             enabled: true,
             handoff_email: false,
             emails: vec![],
             handoff_whatsapp: true,
-            whatsapp_phones: vec![],
             handoff_web_push: true,
         };
-        assert_eq!(
-            active_escalation_channels(&whatsapp_without_phones),
-            (false, false)
-        );
+        assert_eq!(active_escalation_channels(&whatsapp_only), (false, true));
     }
 }
