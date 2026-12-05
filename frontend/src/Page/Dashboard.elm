@@ -61,11 +61,13 @@ type alias Model =
 
 
 type alias SettingsForm =
-    { emails : List String
+    { notificationsEnabled : Bool
+    , emails : List String
     , idleGap : String
     , history : String
     , handoffEmail : Bool
     , handoffWhatsapp : Bool
+    , handoffWebPush : Bool
     , whatsappPhones : String
     , locale : String
     , currency : String
@@ -74,11 +76,13 @@ type alias SettingsForm =
 
 emptySettingsForm : SettingsForm
 emptySettingsForm =
-    { emails = [ "" ]
+    { notificationsEnabled = True
+    , emails = [ "" ]
     , idleGap = ""
     , history = ""
     , handoffEmail = True
     , handoffWhatsapp = False
+    , handoffWebPush = True
     , whatsappPhones = ""
     , locale = ""
     , currency = ""
@@ -99,11 +103,13 @@ formFromSettings s =
             else
                 s.notifications.emails
     in
-    { emails = emails
+    { notificationsEnabled = s.notifications.enabled
+    , emails = emails
     , idleGap = maybeIntToString s.conversation.idleGapMins
     , history = maybeIntToString s.conversation.maxHistoryMessages
     , handoffEmail = s.notifications.handoffEmail
     , handoffWhatsapp = s.notifications.handoffWhatsapp
+    , handoffWebPush = s.notifications.handoffWebPush
     , whatsappPhones = String.join "\n" s.notifications.whatsappPhones
     , locale = s.locale
     , currency = s.currency
@@ -170,9 +176,17 @@ fetchFor tab model =
 
             else
                 Cmd.none
+
+        settingsCmd =
+            if RemoteData.isNotAsked model.settings then
+                Api.getSettings GotSettings
+
+            else
+                Cmd.none
     in
     Cmd.batch
         [ conversationsCmd
+        , settingsCmd
         , case tab of
             Bots ->
                 Cmd.batch
@@ -199,11 +213,7 @@ fetchFor tab model =
                     Cmd.none
 
             Settings ->
-                if RemoteData.isNotAsked model.settings then
-                    Api.getSettings GotSettings
-
-                else
-                    Cmd.none
+                Cmd.none
         ]
 
 
@@ -274,8 +284,12 @@ type Msg
     | RemoveNotificationEmail Int
     | SetTiming (SettingsForm -> SettingsForm)
     | SaveTiming
+    | SetNotificationsEnabled Bool
+    | StartAllNotifications
+    | StopAllNotifications
     | SetHandoffEmail Bool
     | SetHandoffWhatsapp Bool
+    | SetHandoffWebPush Bool
     | SetWhatsappPhones String
     | SaveNotifications
     | SetLocaleField String
@@ -345,7 +359,7 @@ update msg model =
                 Just evt ->
                     let
                         notifyCmd =
-                            if model.notificationPermission == "granted" then
+                            if model.notificationPermission == "granted" && webPushEnabled model then
                                 case notificationForEvent evt of
                                     Just note ->
                                         Ports.showBrowserNotification note
@@ -922,6 +936,47 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
+        SetNotificationsEnabled checked ->
+            let
+                form =
+                    model.settingsForm
+            in
+            ( { model | settingsForm = { form | notificationsEnabled = checked } }, Cmd.none )
+
+        StartAllNotifications ->
+            let
+                form =
+                    model.settingsForm
+            in
+            ( { model
+                | settingsForm =
+                    { form
+                        | notificationsEnabled = True
+                        , handoffEmail = True
+                        , handoffWhatsapp = True
+                        , handoffWebPush = True
+                    }
+              }
+            , Cmd.none
+            )
+
+        StopAllNotifications ->
+            let
+                form =
+                    model.settingsForm
+            in
+            ( { model
+                | settingsForm =
+                    { form
+                        | notificationsEnabled = False
+                        , handoffEmail = False
+                        , handoffWhatsapp = False
+                        , handoffWebPush = False
+                    }
+              }
+            , Cmd.none
+            )
+
         SetHandoffEmail checked ->
             let
                 form =
@@ -935,6 +990,13 @@ update msg model =
                     model.settingsForm
             in
             ( { model | settingsForm = { form | handoffWhatsapp = checked } }, Cmd.none )
+
+        SetHandoffWebPush checked ->
+            let
+                form =
+                    model.settingsForm
+            in
+            ( { model | settingsForm = { form | handoffWebPush = checked } }, Cmd.none )
 
         SetWhatsappPhones raw ->
             let
@@ -959,10 +1021,12 @@ update msg model =
             in
             ( { model | saving = True, notice = Nothing }
             , Api.saveNotifications
-                { handoffEmail = model.settingsForm.handoffEmail
+                { enabled = model.settingsForm.notificationsEnabled
+                , handoffEmail = model.settingsForm.handoffEmail
                 , emails = cleanedEmails
                 , handoffWhatsapp = model.settingsForm.handoffWhatsapp
                 , whatsappPhones = cleanedWhatsappPhones
+                , handoffWebPush = model.settingsForm.handoffWebPush
                 }
                 SavedSettings
             )
@@ -1030,6 +1094,16 @@ update msg model =
 
                 _ ->
                     ( model, Cmd.none )
+
+
+webPushEnabled : Model -> Bool
+webPushEnabled model =
+    case model.settings of
+        Success s ->
+            s.notifications.enabled && s.notifications.handoffWebPush
+
+        _ ->
+            True
 
 
 handleConversationsResult : Bool -> Api.Data Api.ConversationsPage -> Model -> ( Model, Cmd Msg )
@@ -1618,7 +1692,7 @@ conversationsToolbar : Model -> Html Msg
 conversationsToolbar model =
     div [ class "handovers-notify-bar conversations-toolbar" ]
         [ div [ class "conversations-notify-controls" ]
-            [ notificationControls model.notificationPermission ]
+            [ notificationControls model.notificationPermission (webPushEnabled model) ]
         , label [ class "conversations-expired-toggle" ]
             [ input
                 [ type_ "checkbox"
@@ -1631,36 +1705,44 @@ conversationsToolbar model =
         ]
 
 
-notificationControls : String -> Html Msg
-notificationControls permission =
-    case permission of
-        "default" ->
-            div [ class "conversations-notify-row" ]
-                [ span [ class "muted" ] [ text "Get notified in your browser for new conversations, replies, and handovers." ]
-                , Html.button
-                    [ class "btn btn-secondary"
-                    , type_ "button"
-                    , onClick RequestNotificationPermission
+notificationControls : String -> Bool -> Html Msg
+notificationControls permission webPushOn =
+    if not webPushOn then
+        div [ class "conversations-notify-row" ]
+            [ span [ class "pill pill-muted" ] [ text "Browser notifications paused in Settings" ]
+            , a [ Route.href Route.DashboardSettings, class "btn btn-secondary btn-sm" ]
+                [ text "Notification settings" ]
+            ]
+
+    else
+        case permission of
+            "default" ->
+                div [ class "conversations-notify-row" ]
+                    [ span [ class "muted" ] [ text "Get notified in your browser for new conversations, replies, and handovers." ]
+                    , Html.button
+                        [ class "btn btn-secondary"
+                        , type_ "button"
+                        , onClick RequestNotificationPermission
+                        ]
+                        [ text "Enable browser notifications" ]
                     ]
-                    [ text "Enable browser notifications" ]
-                ]
 
-        "granted" ->
-            div [ class "conversations-notify-row" ]
-                [ span [ class "pill pill-ok" ] [ text "Browser notifications on" ]
-                , Html.button
-                    [ class "btn btn-secondary btn-sm"
-                    , type_ "button"
-                    , onClick SendTestNotification
+            "granted" ->
+                div [ class "conversations-notify-row" ]
+                    [ span [ class "pill pill-ok" ] [ text "Browser notifications on" ]
+                    , Html.button
+                        [ class "btn btn-secondary btn-sm"
+                        , type_ "button"
+                        , onClick SendTestNotification
+                        ]
+                        [ text "Test notification" ]
                     ]
-                    [ text "Test notification" ]
-                ]
 
-        "denied" ->
-            span [ class "muted" ] [ text "Browser notifications blocked in browser settings" ]
+            "denied" ->
+                span [ class "muted" ] [ text "Browser notifications blocked in browser settings" ]
 
-        _ ->
-            text ""
+            _ ->
+                text ""
 
 
 type alias AccountGroup =
@@ -2297,6 +2379,9 @@ timingCard model settings =
 notificationsCard : Model -> Html Msg
 notificationsCard model =
     let
+        form =
+            model.settingsForm
+
         emailRows =
             List.indexedMap
                 (\idx addr ->
@@ -2326,43 +2411,142 @@ notificationsCard model =
                             [ text "Remove" ]
                         ]
                 )
-                model.settingsForm.emails
+                form.emails
+
+        webPushStatus =
+            case model.notificationPermission of
+                "default" ->
+                    div [ class "notify-channel-inline" ]
+                        [ Html.button
+                            [ class "btn btn-secondary btn-sm"
+                            , Html.Attributes.type_ "button"
+                            , onClick RequestNotificationPermission
+                            ]
+                            [ text "Allow in browser" ]
+                        ]
+
+                "granted" ->
+                    if form.notificationsEnabled && form.handoffWebPush then
+                        div [ class "notify-channel-inline" ]
+                            [ Html.button
+                                [ class "btn btn-secondary btn-sm"
+                                , Html.Attributes.type_ "button"
+                                , onClick SendTestNotification
+                                ]
+                                [ text "Test notification" ]
+                            ]
+
+                    else
+                        div [ class "notify-channel-inline" ]
+                            [ span [ class "hint" ] [ text "Browser permission granted (paused while disabled)." ] ]
+
+                "denied" ->
+                    div [ class "notify-channel-inline" ]
+                        [ span [ class "hint hint-warn" ] [ text "Blocked in browser settings" ] ]
+
+                _ ->
+                    text ""
     in
     Ui.colorCard "color-bar-violet"
         [ h2 [] [ text "Notifications" ]
-        , Ui.toggle
-            { id = "handoff_email"
-            , label = "Email me when a customer needs a human"
-            , checked = model.settingsForm.handoffEmail
-            , onCheck = SetHandoffEmail
-            }
-        , p [ class "hint" ]
-            [ text "Sends an email alert when replybots hands a WhatsApp conversation over to your team." ]
-        , div [ class "email-list" ] emailRows
-        , div [ class "card-actions" ]
-            [ Html.button
-                [ class "btn btn-secondary"
-                , Html.Attributes.type_ "button"
-                , onClick AddNotificationEmail
+        , div [ class "notify-master-row" ]
+            [ Ui.toggle
+                { id = "notifications_enabled"
+                , label = "Enable notifications"
+                , checked = form.notificationsEnabled
+                , onCheck = SetNotificationsEnabled
+                }
+            , div [ class "notify-master-actions" ]
+                [ Html.button
+                    [ class "btn btn-secondary btn-sm"
+                    , Html.Attributes.type_ "button"
+                    , onClick StartAllNotifications
+                    ]
+                    [ text "Start all" ]
+                , Html.button
+                    [ class "btn btn-secondary btn-sm"
+                    , Html.Attributes.type_ "button"
+                    , onClick StopAllNotifications
+                    ]
+                    [ text "Stop all" ]
                 ]
-                [ text "+ Add email" ]
             ]
-        , Ui.toggle
-            { id = "handoff_whatsapp"
-            , label = "WhatsApp handover alerts"
-            , checked = model.settingsForm.handoffWhatsapp
-            , onCheck = SetHandoffWhatsapp
-            }
-        , p [ class "hint" ]
-            [ text "Sends a WhatsApp alert with a direct wa.me link to open the customer's WhatsApp chat. Customer message bodies are never included." ]
-        , Ui.textarea
-            { id = "whatsapp_phones"
-            , label = "Admin WhatsApp phone numbers"
-            , value = model.settingsForm.whatsappPhones
-            , hint = "Comma or newline separated, with country code (e.g. +91 97109 46563). Up to 5 numbers."
-            , rows = 3
-            , onInput = SetWhatsappPhones
-            }
+        , if form.notificationsEnabled then
+            text ""
+
+          else
+            p [ class "hint hint-warn" ]
+                [ text "All notifications (Email, WhatsApp, and Web push) are paused. Save to apply." ]
+        , div
+            [ classList
+                [ ( "notify-channels", True )
+                , ( "is-paused", not form.notificationsEnabled )
+                ]
+            ]
+            [ div
+                [ classList
+                    [ ( "notify-channel", True )
+                    , ( "is-muted", not form.handoffEmail )
+                    ]
+                ]
+                [ Ui.toggle
+                    { id = "handoff_email"
+                    , label = "Email"
+                    , checked = form.handoffEmail
+                    , onCheck = SetHandoffEmail
+                    }
+                , p [ class "hint" ]
+                    [ text "Sends an email alert when replybots hands a WhatsApp conversation over to your team." ]
+                , div [ class "email-list" ] emailRows
+                , div [ class "card-actions" ]
+                    [ Html.button
+                        [ class "btn btn-secondary"
+                        , Html.Attributes.type_ "button"
+                        , onClick AddNotificationEmail
+                        ]
+                        [ text "+ Add email" ]
+                    ]
+                ]
+            , div
+                [ classList
+                    [ ( "notify-channel", True )
+                    , ( "is-muted", not form.handoffWhatsapp )
+                    ]
+                ]
+                [ Ui.toggle
+                    { id = "handoff_whatsapp"
+                    , label = "WhatsApp"
+                    , checked = form.handoffWhatsapp
+                    , onCheck = SetHandoffWhatsapp
+                    }
+                , p [ class "hint" ]
+                    [ text "Sends a WhatsApp alert with a direct wa.me link to open the customer's WhatsApp chat. Customer message bodies are never included." ]
+                , Ui.textarea
+                    { id = "whatsapp_phones"
+                    , label = "Admin WhatsApp phone numbers"
+                    , value = form.whatsappPhones
+                    , hint = "Comma or newline separated, with country code (e.g. +91 97109 46563). Up to 5 numbers."
+                    , rows = 3
+                    , onInput = SetWhatsappPhones
+                    }
+                ]
+            , div
+                [ classList
+                    [ ( "notify-channel", True )
+                    , ( "is-muted", not form.handoffWebPush )
+                    ]
+                ]
+                [ Ui.toggle
+                    { id = "handoff_web_push"
+                    , label = "Web push (browser notifications)"
+                    , checked = form.handoffWebPush
+                    , onCheck = SetHandoffWebPush
+                    }
+                , p [ class "hint" ]
+                    [ text "Shows live browser alerts for new conversations, replies, and handovers while the dashboard is open." ]
+                , webPushStatus
+                ]
+            ]
         , div [ class "card-actions" ]
             [ Ui.button
                 { label = "Save notifications"

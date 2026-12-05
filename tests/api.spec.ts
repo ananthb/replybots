@@ -393,12 +393,14 @@ test.describe('authenticated tenant flows', () => {
       ).status(),
     ).toBe(404);
 
-    // 5. Settings GET & PUT including notifications.handoff_email & WhatsApp alerts
+    // 5. Settings GET & PUT including notifications.enabled, handoff_email, handoff_whatsapp & handoff_web_push
     const settingsGet = await request.get('/api/settings');
     expect(settingsGet.status()).toBe(200);
     const s0 = await settingsGet.json();
+    expect(s0.notifications.enabled).toBe(true);
     expect(s0.notifications.handoff_email).toBe(true);
     expect(s0.notifications.handoff_whatsapp).toBe(false);
+    expect(s0.notifications.handoff_web_push).toBe(true);
     expect(s0.notifications.whatsapp_phones).toEqual([]);
     expect(typeof s0.notifications.whatsapp_notify_available).toBe('boolean');
     expect(s0.locale).toBe('en-IN');
@@ -422,8 +424,10 @@ test.describe('authenticated tenant flows', () => {
     const settingsPut = await request.put('/api/settings', {
       data: {
         notifications: {
+          enabled: false,
           handoff_email: false,
           handoff_whatsapp: true,
+          handoff_web_push: false,
           whatsapp_phones: ['+91 97109 46563', '91-97109-46563', '+1 (415) 555-2671'],
         },
         conversation: { idle_gap_mins: 120, handoff_cooldown_mins: 30, max_history_messages: 12 },
@@ -434,8 +438,10 @@ test.describe('authenticated tenant flows', () => {
     });
     expect(settingsPut.status()).toBe(200);
     const s1 = await settingsPut.json();
+    expect(s1.notifications.enabled).toBe(false);
     expect(s1.notifications.handoff_email).toBe(false);
     expect(s1.notifications.handoff_whatsapp).toBe(true);
+    expect(s1.notifications.handoff_web_push).toBe(false);
     expect(s1.notifications.whatsapp_phones).toEqual(['+919710946563', '+14155552671']);
     expect(s1.conversation.idle_gap_mins).toBe(120);
     expect(s1.conversation.handoff_cooldown_mins).toBe(30);

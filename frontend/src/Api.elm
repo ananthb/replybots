@@ -1059,10 +1059,12 @@ startWhatsAppLogin =
 
 
 type alias NotificationSettings =
-    { handoffEmail : Bool
+    { enabled : Bool
+    , handoffEmail : Bool
     , emails : List String
     , handoffWhatsapp : Bool
     , whatsappPhones : List String
+    , handoffWebPush : Bool
     , whatsappNotifyAvailable : Bool
     }
 
@@ -1130,10 +1132,12 @@ saveConversation conversation =
 
 
 saveNotifications :
-    { handoffEmail : Bool
+    { enabled : Bool
+    , handoffEmail : Bool
     , emails : List String
     , handoffWhatsapp : Bool
     , whatsappPhones : List String
+    , handoffWebPush : Bool
     }
     -> (Data SettingsView -> msg)
     -> Cmd msg
@@ -1142,10 +1146,12 @@ saveNotifications notifications =
         (E.object
             [ ( "notifications"
               , E.object
-                    [ ( "handoff_email", E.bool notifications.handoffEmail )
+                    [ ( "enabled", E.bool notifications.enabled )
+                    , ( "handoff_email", E.bool notifications.handoffEmail )
                     , ( "emails", E.list E.string notifications.emails )
                     , ( "handoff_whatsapp", E.bool notifications.handoffWhatsapp )
                     , ( "whatsapp_phones", E.list E.string notifications.whatsappPhones )
+                    , ( "handoff_web_push", E.bool notifications.handoffWebPush )
                     ]
               )
             ]
@@ -1188,11 +1194,13 @@ settingsDecoder =
 
 notificationsDecoder : Decoder NotificationSettings
 notificationsDecoder =
-    D.map5 NotificationSettings
+    D.map7 NotificationSettings
+        (withDefault True (D.field "enabled" D.bool))
         (D.field "handoff_email" D.bool)
         (withDefault [] (D.field "emails" (D.list D.string)))
         (withDefault False (D.field "handoff_whatsapp" D.bool))
         (withDefault [] (D.field "whatsapp_phones" (D.list D.string)))
+        (withDefault True (D.field "handoff_web_push" D.bool))
         (withDefault False (D.field "whatsapp_notify_available" D.bool))
 
 

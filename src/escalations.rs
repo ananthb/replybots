@@ -45,10 +45,21 @@ impl EscalationReason {
     }
 }
 
+/// Which outbound escalation channels should fire for a tenant's notification config.
+pub(crate) fn active_escalation_channels(cfg: &crate::types::NotificationConfig) -> (bool, bool) {
+    if !cfg.enabled {
+        return (false, false);
+    }
+    let send_email = cfg.handoff_email;
+    let send_whatsapp = cfg.handoff_whatsapp && !cfg.whatsapp_phones.is_empty();
+    (send_email, send_whatsapp)
+}
+
 /// One-shot notification: a customer message just tripped a handoff or
 /// safety-blocked follow-up.
 ///
-/// Checks email and WhatsApp notification preferences independently.
+/// Respects the master `notifications.enabled` switch first, then checks
+/// email and WhatsApp notification preferences independently.
 /// Customer excerpt is clamped to [`PREVIEW_LEN`] for email and NEVER
 /// included in WhatsApp alerts.
 #[allow(clippy::too_many_arguments)]
@@ -65,8 +76,13 @@ pub async fn notify_human_requested(
     bot_phone_digits: &str,
 ) -> Result<()> {
     let onboarding = get_onboarding(db, tenant_id).await?;
+    if !onboarding.notifications.enabled {
+        return Ok(());
+    }
 
-    if onboarding.notifications.handoff_email {
+    let (send_email, send_whatsapp) = active_escalation_channels(&onboarding.notifications);
+
+    if send_email {
         let preview = clamp_preview(customer_excerpt);
         if let Err(e) = dispatch_email(
             env,
@@ -84,9 +100,7 @@ pub async fn notify_human_requested(
         }
     }
 
-    if onboarding.notifications.handoff_whatsapp
-        && !onboarding.notifications.whatsapp_phones.is_empty()
-    {
+    if send_whatsapp {
         if let Err(e) = dispatch_whatsapp(
             env,
             db,
@@ -592,5 +606,37 @@ mod tests {
             Some("pn-1"),
             "919820012345"
         ));
+    }
+
+    #[test]
+    fn active_escalation_channels_blocks_all_when_master_disabled() {
+        let disabled = crate::types::NotificationConfig {
+            enabled: false,
+            handoff_email: true,
+            emails: vec!["owner@example.com".to_string()],
+            handoff_whatsapp: true,
+            whatsapp_phones: vec!["+919710946563".to_string()],
+            handoff_web_push: true,
+        };
+        assert_eq!(active_escalation_channels(&disabled), (false, false));
+
+        let both_on = crate::types::NotificationConfig {
+            enabled: true,
+            ..disabled.clone()
+        };
+        assert_eq!(active_escalation_channels(&both_on), (true, true));
+
+        let whatsapp_without_phones = crate::types::NotificationConfig {
+            enabled: true,
+            handoff_email: false,
+            emails: vec![],
+            handoff_whatsapp: true,
+            whatsapp_phones: vec![],
+            handoff_web_push: true,
+        };
+        assert_eq!(
+            active_escalation_channels(&whatsapp_without_phones),
+            (false, false)
+        );
     }
 }
