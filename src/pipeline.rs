@@ -288,6 +288,25 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
                 updated.customer_name.as_deref(),
             )
             .await;
+            if !updated.safety_human_responded {
+                let bot_info = resolve_bot_notify_info(db, msg).await;
+                if let Err(e) = crate::escalations::notify_human_requested(
+                    env,
+                    db,
+                    &msg.tenant_id,
+                    &msg.channel,
+                    &msg.sender,
+                    "",
+                    crate::escalations::EscalationReason::SafetyBlocked,
+                    &bot_info.display,
+                    bot_info.phone_number_id.as_deref(),
+                    &bot_info.phone_digits,
+                )
+                .await
+                {
+                    console_log!("Safety follow-up notify failed: {:?}", e);
+                }
+            }
             return Ok(());
         }
     }
@@ -731,6 +750,11 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
     };
 
     if use_ai && new_handoff {
+        let bot_info = resolve_bot_notify_info(db, msg).await;
+        let escalation_reason = match risk_reason {
+            Some(r) => crate::escalations::EscalationReason::Risk(r),
+            None => crate::escalations::EscalationReason::RequestedHuman,
+        };
         if let Err(e) = crate::escalations::notify_human_requested(
             env,
             db,
@@ -738,7 +762,10 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
             &msg.channel,
             &msg.sender,
             &safe_body,
-            risk_reason,
+            escalation_reason,
+            &bot_info.display,
+            bot_info.phone_number_id.as_deref(),
+            &bot_info.phone_digits,
         )
         .await
         {
@@ -965,6 +992,41 @@ async fn persist_safety_ignored_session(
             session.customer_name.as_deref(),
         )
         .await;
+    }
+}
+
+struct BotNotifyInfo {
+    display: String,
+    phone_number_id: Option<String>,
+    phone_digits: String,
+}
+
+async fn resolve_bot_notify_info(db: &D1Database, msg: &InboundMessage) -> BotNotifyInfo {
+    match get_whatsapp_account(db, &msg.channel_account_id).await {
+        Ok(Some(acct)) => {
+            let display = if !acct.name.trim().is_empty() {
+                acct.name.clone()
+            } else if !acct.phone_number.trim().is_empty() {
+                acct.phone_number.clone()
+            } else {
+                msg.recipient.clone()
+            };
+            let phone_digits = if !acct.phone_number.trim().is_empty() {
+                crate::escalations::extract_digits(&acct.phone_number)
+            } else {
+                crate::escalations::extract_digits(&msg.recipient)
+            };
+            BotNotifyInfo {
+                display,
+                phone_number_id: Some(acct.phone_number_id),
+                phone_digits,
+            }
+        }
+        _ => BotNotifyInfo {
+            display: msg.recipient.clone(),
+            phone_number_id: None,
+            phone_digits: crate::escalations::extract_digits(&msg.recipient),
+        },
     }
 }
 

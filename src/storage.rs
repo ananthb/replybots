@@ -408,6 +408,24 @@ pub async fn get_whatsapp_account_by_phone(
     Ok(row.and_then(|r| r.get("id").and_then(|v| v.as_str()).map(String::from)))
 }
 
+pub async fn get_waba_id_by_phone_number_id(
+    db: &D1Database,
+    phone_number_id: &str,
+) -> Result<Option<String>> {
+    if phone_number_id.trim().is_empty() {
+        return Ok(None);
+    }
+    let row = db
+        .prepare("SELECT waba_id FROM whatsapp_accounts WHERE phone_number_id = ? LIMIT 1")
+        .bind(&[phone_number_id.trim().into()])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    Ok(row
+        .and_then(|r| r.get("waba_id").and_then(|v| v.as_str()).map(String::from))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
 pub async fn get_whatsapp_account_by_waba(
     db: &D1Database,
     waba_id: &str,

@@ -377,18 +377,24 @@ test.describe('authenticated wizard and dashboard', () => {
     await expect(app(page).locator('.balance')).toHaveText('0 credits');
     await expect(app(page).locator('.credit-input')).toBeVisible();
 
-    // Settings tab: toggle handoff_email and persist to Worker
+    // Settings tab: toggle handoff_email & handoff_whatsapp and persist to Worker
     await app(page).locator('.tabs a', { hasText: 'Settings' }).click();
     await expect(app(page).getByRole('heading', { name: 'Conversation timing' })).toBeVisible();
     await expect(app(page).locator('#handoff_cooldown_mins')).toHaveCount(0);
     const handoffCheckbox = app(page).locator('#handoff_email');
     await expect(handoffCheckbox).toBeChecked();
     await handoffCheckbox.uncheck();
+    const waCheckbox = app(page).locator('#handoff_whatsapp');
+    await expect(waCheckbox).not.toBeChecked();
+    await waCheckbox.check();
+    await app(page).locator('#whatsapp_phones').fill('+91 97109 46563, +1 (415) 555-2671');
     await app(page).getByRole('button', { name: 'Save notifications' }).click();
     await expect(app(page).locator('.banner.success')).toContainText('Saved.');
 
     await page.reload();
     await expect(app(page).locator('#handoff_email')).not.toBeChecked();
+    await expect(app(page).locator('#handoff_whatsapp')).toBeChecked();
+    await expect(app(page).locator('#whatsapp_phones')).toHaveValue('+919710946563\n+14155552671');
     expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
   });
 
