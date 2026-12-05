@@ -611,4 +611,57 @@ test.describe('webhooks and cut routes', () => {
     const nonWsResp = await request.get('/api/events');
     expect(nonWsResp.status()).toBe(426);
   });
+
+  test('PUT /api/settings forces handoff_email false when no email is configured', async ({
+    request,
+  }) => {
+    const email = `api-email-guard-${Date.now()}@local.test`;
+    await devLogin(request, email);
+
+    const cleared = await request.put('/api/settings', {
+      data: {
+        notifications: {
+          enabled: true,
+          handoff_email: true,
+          emails: [],
+        },
+      },
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(cleared.status()).toBe(200);
+    const clearedBody = await cleared.json();
+    expect(clearedBody.notifications.emails).toEqual([]);
+    expect(clearedBody.notifications.handoff_email).toBe(false);
+
+    const fetched = await request.get('/api/settings');
+    expect(fetched.status()).toBe(200);
+    const fetchedBody = await fetched.json();
+    expect(fetchedBody.notifications.emails).toEqual([]);
+    expect(fetchedBody.notifications.handoff_email).toBe(false);
+
+    const retryOn = await request.put('/api/settings', {
+      data: {
+        notifications: {
+          handoff_email: true,
+        },
+      },
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(retryOn.status()).toBe(200);
+    expect((await retryOn.json()).notifications.handoff_email).toBe(false);
+
+    const withEmail = await request.put('/api/settings', {
+      data: {
+        notifications: {
+          handoff_email: true,
+          emails: [email],
+        },
+      },
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(withEmail.status()).toBe(200);
+    const withEmailBody = await withEmail.json();
+    expect(withEmailBody.notifications.emails).toEqual([email]);
+    expect(withEmailBody.notifications.handoff_email).toBe(true);
+  });
 });

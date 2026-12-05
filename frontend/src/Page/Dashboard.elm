@@ -79,12 +79,17 @@ emptySettingsForm =
     , emails = [ "" ]
     , idleGap = ""
     , history = ""
-    , handoffEmail = True
+    , handoffEmail = False
     , handoffWhatsapp = False
     , handoffWebPush = True
     , locale = ""
     , currency = ""
     }
+
+
+hasNotificationEmail : List String -> Bool
+hasNotificationEmail emails =
+    List.any (not << String.isEmpty << String.trim) emails
 
 
 formFromSettings : Api.SettingsView -> SettingsForm
@@ -105,7 +110,7 @@ formFromSettings s =
     , emails = emails
     , idleGap = maybeIntToString s.conversation.idleGapMins
     , history = maybeIntToString s.conversation.maxHistoryMessages
-    , handoffEmail = s.notifications.handoffEmail
+    , handoffEmail = s.notifications.handoffEmail && hasNotificationEmail emails
     , handoffWhatsapp = s.notifications.handoffWhatsapp
     , handoffWebPush = s.notifications.handoffWebPush
     , locale = s.locale
@@ -866,8 +871,15 @@ update msg model =
                                 e
                         )
                         form.emails
+
+                nextHandoffEmail =
+                    if hasNotificationEmail nextEmails then
+                        form.handoffEmail
+
+                    else
+                        False
             in
-            ( { model | settingsForm = { form | emails = nextEmails } }, Cmd.none )
+            ( { model | settingsForm = { form | emails = nextEmails, handoffEmail = nextHandoffEmail } }, Cmd.none )
 
         AddNotificationEmail ->
             let
@@ -892,8 +904,15 @@ update msg model =
 
                     else
                         remaining
+
+                nextHandoffEmail =
+                    if hasNotificationEmail nextEmails then
+                        form.handoffEmail
+
+                    else
+                        False
             in
-            ( { model | settingsForm = { form | emails = nextEmails } }, Cmd.none )
+            ( { model | settingsForm = { form | emails = nextEmails, handoffEmail = nextHandoffEmail } }, Cmd.none )
 
         SetTiming change ->
             ( { model | settingsForm = change model.settingsForm }, Cmd.none )
@@ -948,7 +967,7 @@ update msg model =
                 | settingsForm =
                     { form
                         | notificationsEnabled = True
-                        , handoffEmail = True
+                        , handoffEmail = hasNotificationEmail form.emails
                         , handoffWhatsapp = True
                         , handoffWebPush = True
                     }
@@ -978,7 +997,7 @@ update msg model =
                 form =
                     model.settingsForm
             in
-            ( { model | settingsForm = { form | handoffEmail = checked } }, Cmd.none )
+            ( { model | settingsForm = { form | handoffEmail = checked && hasNotificationEmail form.emails } }, Cmd.none )
 
         SetHandoffWhatsapp checked ->
             let
@@ -1004,7 +1023,7 @@ update msg model =
             ( { model | saving = True, notice = Nothing }
             , Api.saveNotifications
                 { enabled = model.settingsForm.notificationsEnabled
-                , handoffEmail = model.settingsForm.handoffEmail
+                , handoffEmail = model.settingsForm.handoffEmail && not (List.isEmpty cleanedEmails)
                 , emails = cleanedEmails
                 , handoffWhatsapp = model.settingsForm.handoffWhatsapp
                 , handoffWebPush = model.settingsForm.handoffWebPush
@@ -2394,6 +2413,12 @@ notificationsCard model =
                 )
                 form.emails
 
+        hasEmail =
+            hasNotificationEmail form.emails
+
+        emailEnabled =
+            form.handoffEmail && hasEmail
+
         webPushStatus =
             case model.notificationPermission of
                 "default" ->
@@ -2467,17 +2492,24 @@ notificationsCard model =
             [ div
                 [ classList
                     [ ( "notify-channel", True )
-                    , ( "is-muted", not form.handoffEmail )
+                    , ( "is-muted", not emailEnabled )
                     ]
                 ]
-                [ Ui.toggle
+                [ Ui.toggleWith
                     { id = "handoff_email"
                     , label = "Email"
-                    , checked = form.handoffEmail
+                    , checked = emailEnabled
+                    , disabled = not hasEmail
                     , onCheck = SetHandoffEmail
                     }
                 , p [ class "hint" ]
                     [ text "Sends an email alert when replybots hands a WhatsApp conversation over to your team." ]
+                , if hasEmail then
+                    text ""
+
+                  else
+                    p [ class "hint hint-warn" ]
+                        [ text "Add at least one email address to enable email notifications." ]
                 , div [ class "email-list" ] emailRows
                 , div [ class "card-actions" ]
                     [ Html.button

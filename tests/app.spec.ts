@@ -419,6 +419,77 @@ test.describe('authenticated wizard and dashboard', () => {
     expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
   });
 
+  test('email notifications toggle stays disabled until an email address is entered', async ({
+    page,
+    consoleErrors,
+  }) => {
+    const unique = Date.now();
+    await devLogin(page.request, `dash-email-guard-${unique}@local.test`);
+
+    await page.route('**/api/bootstrap', async (route) => {
+      const resp = await route.fetch();
+      const json = await resp.json();
+      if (json.session) {
+        json.session.destination = 'dashboard';
+        json.session.onboarding_step = null;
+      }
+      await route.fulfill({ response: resp, json });
+    });
+
+    await page.goto('/dashboard');
+    await app(page).locator('.tabs a', { hasText: 'Settings' }).click();
+
+    const emailInput = app(page).locator('#notification_email_0');
+    const handoffEmail = app(page).locator('#handoff_email');
+    const hint = app(page).getByText(
+      'Add at least one email address to enable email notifications.',
+    );
+
+    await expect(handoffEmail).toBeEnabled();
+    await expect(handoffEmail).toBeChecked();
+    await expect(hint).toHaveCount(0);
+
+    // Clearing the email input automatically turns Email off and disables the toggle.
+    await emailInput.fill('');
+    await expect(handoffEmail).not.toBeChecked();
+    await expect(handoffEmail).toBeDisabled();
+    await expect(hint).toBeVisible();
+    await expect(emailInput).toBeEditable();
+
+    // Start all turns on WhatsApp and Web push, while Email remains off with no address.
+    await app(page).getByRole('button', { name: 'Start all' }).click();
+    await expect(app(page).locator('#notifications_enabled')).toBeChecked();
+    await expect(app(page).locator('#handoff_whatsapp')).toBeChecked();
+    await expect(app(page).locator('#handoff_web_push')).toBeChecked();
+    await expect(handoffEmail).not.toBeChecked();
+    await expect(handoffEmail).toBeDisabled();
+
+    await app(page).getByRole('button', { name: 'Save notifications' }).click();
+    await expect(app(page).locator('.banner.success')).toContainText('Saved.');
+
+    await page.reload();
+    await expect(app(page).locator('#handoff_email')).not.toBeChecked();
+    await expect(app(page).locator('#handoff_email')).toBeDisabled();
+    await expect(hint).toBeVisible();
+
+    // Entering an email enables the toggle so the user can turn Email notifications on.
+    const nextEmail = `alerts-${unique}@local.test`;
+    await app(page).locator('#notification_email_0').fill(nextEmail);
+    await expect(hint).toHaveCount(0);
+    await expect(app(page).locator('#handoff_email')).toBeEnabled();
+    await app(page).locator('#handoff_email').check();
+    await expect(app(page).locator('#handoff_email')).toBeChecked();
+
+    await app(page).getByRole('button', { name: 'Save notifications' }).click();
+    await expect(app(page).locator('.banner.success')).toContainText('Saved.');
+
+    await page.reload();
+    await expect(app(page).locator('#notification_email_0')).toHaveValue(nextEmail);
+    await expect(app(page).locator('#handoff_email')).toBeEnabled();
+    await expect(app(page).locator('#handoff_email')).toBeChecked();
+    expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
+  });
+
   test('dashboard bot card shows single next-action UI based on phone_status', async ({
     page,
     consoleErrors,
