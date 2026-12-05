@@ -240,6 +240,7 @@ type Msg
     | StartMetaSignup Api.MetaSignup
     | MetaSignupCame E.Value
     | GotBilling (Api.Data Api.BillingView)
+    | RefreshedBilling (Api.Data Api.BillingView)
     | EditReply String Api.ReplyConfig
     | SetEditReply Api.ReplyConfig
     | CancelEdit
@@ -337,7 +338,12 @@ update msg model =
                     let
                         notifyCmd =
                             if model.notificationPermission == "granted" then
-                                Ports.showBrowserNotification (notificationForEvent evt)
+                                case notificationForEvent evt of
+                                    Just note ->
+                                        Ports.showBrowserNotification note
+
+                                    Nothing ->
+                                        Cmd.none
 
                             else
                                 Cmd.none
@@ -351,14 +357,21 @@ update msg model =
                                 RefreshedConversations
 
                         refreshBotsCmd =
-                            if model.tab == Bots || evt.kind == "handover" then
+                            if model.tab == Bots || evt.kind == "handover" || evt.kind == "updated" then
                                 Api.getWhatsApp RefreshedChannels
+
+                            else
+                                Cmd.none
+
+                        refreshBillingCmd =
+                            if model.tab == Billing then
+                                Api.getBilling RefreshedBilling
 
                             else
                                 Cmd.none
                     in
                     ( model
-                    , Cmd.batch [ notifyCmd, refreshConversationsCmd, refreshBotsCmd ]
+                    , Cmd.batch [ notifyCmd, refreshConversationsCmd, refreshBotsCmd, refreshBillingCmd ]
                     )
 
                 Nothing ->
@@ -489,6 +502,18 @@ update msg model =
                             model.creditsToBuy
             in
             ( { model | billing = result, creditsToBuy = credits }, Cmd.none )
+
+        RefreshedBilling result ->
+            case result of
+                Success billing ->
+                    let
+                        credits =
+                            clamp billing.pricing.minCredits billing.pricing.maxCredits (max model.creditsToBuy billing.pricing.minCredits)
+                    in
+                    ( { model | billing = Success billing, creditsToBuy = credits }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
 
         EditReply id reply ->
             ( { model
@@ -995,7 +1020,7 @@ handleConversationsResult silent result model =
                 ( { model | conversations = result }, Cmd.none )
 
 
-notificationForEvent : Ports.TenantEvent -> { title : String, body : String, tag : String, url : String }
+notificationForEvent : Ports.TenantEvent -> Maybe { title : String, body : String, tag : String, url : String }
 notificationForEvent evt =
     let
         customer =
@@ -1019,31 +1044,50 @@ notificationForEvent evt =
             Route.toPath Route.DashboardConversations
     in
     case evt.kind of
+        "updated" ->
+            Nothing
+
+        "safety_reply" ->
+            Just
+                { title = "Safety-blocked conversation"
+                , body =
+                    if String.isEmpty bot then
+                        customer ++ " sent a new message — mark safe to resume"
+
+                    else
+                        customer ++ " sent a new message on " ++ bot ++ " — mark safe to resume"
+                , tag = "conv-safety-" ++ evt.conversationId ++ "-" ++ evt.at
+                , url = convUrl
+                }
+
         "handover" ->
-            { title = "Handover requested"
-            , body = target ++ " needs a human"
-            , tag = "conv-handover-" ++ evt.conversationId ++ "-" ++ evt.at
-            , url = convUrl
-            }
+            Just
+                { title = "Handover requested"
+                , body = target ++ " needs a human"
+                , tag = "conv-handover-" ++ evt.conversationId ++ "-" ++ evt.at
+                , url = convUrl
+                }
 
         "new_conversation" ->
-            { title = "New conversation"
-            , body = target
-            , tag = "conv-new-" ++ evt.conversationId ++ "-" ++ evt.at
-            , url = convUrl
-            }
+            Just
+                { title = "New conversation"
+                , body = target
+                , tag = "conv-new-" ++ evt.conversationId ++ "-" ++ evt.at
+                , url = convUrl
+                }
 
         _ ->
-            { title = "New reply"
-            , body =
-                if String.isEmpty bot then
-                    customer ++ " replied"
+            Just
+                { title = "New reply"
+                , body =
+                    if String.isEmpty bot then
+                        customer ++ " replied"
 
-                else
-                    customer ++ " replied on " ++ bot
-            , tag = "conv-reply-" ++ evt.conversationId ++ "-" ++ evt.at
-            , url = convUrl
-            }
+                    else
+                        customer ++ " replied on " ++ bot
+                , tag = "conv-reply-" ++ evt.conversationId ++ "-" ++ evt.at
+                , url = convUrl
+                }
 
 
 subscriptions : Sub Msg
@@ -1822,10 +1866,10 @@ conversationCard model conv =
                     Ui.button
                         { label =
                             if resolving then
-                                "Resetting…"
+                                "Marking safe…"
 
                             else
-                                "Reset chat"
+                                "Mark safe"
                         , onClick = ResolveConversation conv.id
                         , primary = False
                         , busy = resolving
@@ -1946,6 +1990,9 @@ formatReason maybeReason =
 
         Just "requested_human" ->
             "Requested human"
+
+        Just "human_replied" ->
+            "Human replied"
 
         Just other ->
             if String.isEmpty (String.trim other) then
@@ -2195,7 +2242,11 @@ timingCard model settings =
             , label = "Recent messages sent to the AI"
             , value = form.history
             , hint =
-                "How many recent messages the AI reads before replying. Default is "
+                "How many recent messages the AI reads before replying ("
+                    ++ String.fromInt c.min.maxHistoryMessages
+                    ++ "–"
+                    ++ String.fromInt c.max.maxHistoryMessages
+                    ++ "). Default is "
                     ++ String.fromInt c.defaults.maxHistoryMessages
                     ++ ". Leave empty to use the default."
             , required = False

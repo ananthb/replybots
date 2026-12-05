@@ -10,7 +10,10 @@ use crate::types::{ConversationConfig, NotificationConfig};
 
 const IDLE_GAP_RANGE: (u32, u32) = (5, 24 * 60);
 const HANDOFF_COOLDOWN_RANGE: (u32, u32) = (5, 24 * 60);
-const MAX_HISTORY_RANGE: (u32, u32) = (4, 200);
+const MAX_HISTORY_RANGE: (u32, u32) = (
+    crate::types::MIN_HISTORY_MESSAGES,
+    crate::types::MAX_HISTORY_MESSAGES,
+);
 
 const SUPPORTED_LOCALES: &[&str] = &["en-IN", "en-US"];
 const SUPPORTED_CURRENCIES: &[&str] = &["INR", "USD"];
@@ -344,6 +347,25 @@ mod tests {
         assert_eq!(next.idle_gap_mins, Some(30));
         let cleared = apply_conversation(&next, &json!({ "idle_gap_mins": null })).unwrap();
         assert_eq!(cleared.idle_gap_mins, None);
+    }
+
+    #[test]
+    fn max_history_range_is_4_to_50() {
+        assert_eq!(MAX_HISTORY_RANGE, (4, 50));
+        assert_eq!(
+            apply_conversation(&unset(), &json!({ "max_history_messages": 4 }))
+                .unwrap()
+                .max_history_messages,
+            Some(4)
+        );
+        assert_eq!(
+            apply_conversation(&unset(), &json!({ "max_history_messages": 50 }))
+                .unwrap()
+                .max_history_messages,
+            Some(50)
+        );
+        assert!(apply_conversation(&unset(), &json!({ "max_history_messages": 3 })).is_err());
+        assert!(apply_conversation(&unset(), &json!({ "max_history_messages": 51 })).is_err());
     }
 
     #[test]

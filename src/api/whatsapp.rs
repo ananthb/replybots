@@ -297,6 +297,19 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
                 return super::invalid("Invalid conversation id.");
             }
             resolve_handover(&db, &tenant_id, trimmed).await?;
+            crate::events_do::broadcast_tenant_event(
+                &env,
+                &tenant_id,
+                &crate::events_do::TenantEvent {
+                    kind: "updated".to_string(),
+                    conversation_id: trimmed.to_string(),
+                    account_id: String::new(),
+                    customer: String::new(),
+                    bot: String::new(),
+                    at: now_iso(),
+                },
+            )
+            .await;
             super::json(&serde_json::json!({ "ok": true }))
         }
 
@@ -336,6 +349,19 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
                 return super::invalid("Invalid handover id.");
             }
             resolve_handover(&db, &tenant_id, trimmed).await?;
+            crate::events_do::broadcast_tenant_event(
+                &env,
+                &tenant_id,
+                &crate::events_do::TenantEvent {
+                    kind: "updated".to_string(),
+                    conversation_id: trimmed.to_string(),
+                    account_id: String::new(),
+                    customer: String::new(),
+                    bot: String::new(),
+                    at: now_iso(),
+                },
+            )
+            .await;
             super::json(&serde_json::json!({ "ok": true }))
         }
 

@@ -25,7 +25,7 @@ pub const RISK_GATE_HOLDING_REPLY: &str =
 
 pub const HANDOFF_HOLDING_REPLIES: u32 = 2;
 pub const DEFAULT_HANDOFF_COOLDOWN_MINS: i64 = 60;
-pub const DEFAULT_CONVERSATION_IDLE_GAP_MINS: i64 = 6 * 60;
+pub const DEFAULT_CONVERSATION_IDLE_GAP_MINS: i64 = 60;
 pub const DEFAULT_CONVERSATION_MAX_MESSAGES: u32 = 20;
 
 /// Pure result of scanning a model reply for the handoff sentinel.
@@ -602,9 +602,10 @@ mod tests {
         const { assert!(HANDOFF_HOLDING_REPLIES == 2) };
         const { assert!(DEFAULT_HANDOFF_COOLDOWN_MINS >= 5) };
         const { assert!(DEFAULT_HANDOFF_COOLDOWN_MINS <= 24 * 60) };
-        const { assert!(DEFAULT_CONVERSATION_IDLE_GAP_MINS > DEFAULT_HANDOFF_COOLDOWN_MINS) };
+        const { assert!(DEFAULT_CONVERSATION_IDLE_GAP_MINS == 60) };
+        const { assert!(DEFAULT_CONVERSATION_IDLE_GAP_MINS >= DEFAULT_HANDOFF_COOLDOWN_MINS) };
         const { assert!(DEFAULT_CONVERSATION_IDLE_GAP_MINS <= 24 * 60) };
         const { assert!(DEFAULT_CONVERSATION_MAX_MESSAGES >= 4) };
-        const { assert!(DEFAULT_CONVERSATION_MAX_MESSAGES <= 200) };
+        const { assert!(DEFAULT_CONVERSATION_MAX_MESSAGES <= 50) };
     }
 }

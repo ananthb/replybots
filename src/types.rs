@@ -446,6 +446,8 @@ pub struct Session {
     pub customer_name: Option<String>,
     #[serde(default)]
     pub ignored_reason: Option<ConversationIgnoreReason>,
+    #[serde(default)]
+    pub safety_human_responded: bool,
 }
 
 /// One turn inside a `Session.messages` list.
@@ -499,6 +501,9 @@ pub struct ConversationConfig {
     pub max_history_messages: Option<u32>,
 }
 
+pub const MIN_HISTORY_MESSAGES: u32 = 4;
+pub const MAX_HISTORY_MESSAGES: u32 = 50;
+
 impl ConversationConfig {
     pub fn resolve(&self) -> ConversationWindow {
         ConversationWindow {
@@ -512,7 +517,8 @@ impl ConversationConfig {
                 .unwrap_or(crate::prompt::DEFAULT_HANDOFF_COOLDOWN_MINS),
             max_history_messages: self
                 .max_history_messages
-                .unwrap_or(crate::prompt::DEFAULT_CONVERSATION_MAX_MESSAGES),
+                .unwrap_or(crate::prompt::DEFAULT_CONVERSATION_MAX_MESSAGES)
+                .clamp(MIN_HISTORY_MESSAGES, MAX_HISTORY_MESSAGES),
         }
     }
 }
@@ -869,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn conversation_config_resolve_honors_overrides() {
+    fn conversation_config_resolve_honors_overrides_and_clamps_history_cap() {
         let cfg = ConversationConfig {
             idle_gap_mins: Some(30),
             handoff_cooldown_mins: Some(15),
@@ -879,6 +885,18 @@ mod tests {
         assert_eq!(win.idle_gap_mins, 30);
         assert_eq!(win.handoff_cooldown_mins, 15);
         assert_eq!(win.max_history_messages, 8);
+
+        let over = ConversationConfig {
+            max_history_messages: Some(200),
+            ..Default::default()
+        };
+        assert_eq!(over.resolve().max_history_messages, 50);
+
+        let under = ConversationConfig {
+            max_history_messages: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(under.resolve().max_history_messages, 4);
     }
 
     #[test]
@@ -902,6 +920,7 @@ mod tests {
             customer_phone: Some("+919820012345".to_string()),
             customer_name: Some("Asha".to_string()),
             ignored_reason: None,
+            safety_human_responded: false,
         };
         let s = serde_json::to_string(&session).unwrap();
         let back: Session = serde_json::from_str(&s).unwrap();

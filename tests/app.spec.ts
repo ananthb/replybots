@@ -795,6 +795,7 @@ test.describe('authenticated wizard and dashboard', () => {
     const safetyCard = app(page).locator('.card', { hasText: 'Meera' });
     await expect(safetyCard.locator('.pill')).toHaveText('Ignored (safety)');
     await expect(safetyCard).toContainText('Safety violation');
+    await expect(safetyCard.getByRole('button', { name: 'Mark safe' })).toBeVisible();
 
     const activeCard = app(page).locator('.card', { hasText: 'Vikram' });
     await expect(activeCard.locator('.pill')).toHaveText('Active');
@@ -865,6 +866,56 @@ test.describe('authenticated wizard and dashboard', () => {
     expect(firedTitles.some((n) => n.title === 'Handover requested' && n.body.includes('Kavya'))).toBe(
       true,
     );
+
+    // safety_reply fires "Safety-blocked conversation" notification
+    const safetyResp = await page.request.post('/api/events/test-broadcast', {
+      data: {
+        kind: 'safety_reply',
+        conversation_id: 'conv-safety-1',
+        account_id: 'wa-clinic',
+        customer: 'Meera',
+        bot: 'Lotus Clinic',
+        at: '2026-12-05T12:41:00Z',
+      },
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(safetyResp.status()).toBe(200);
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __firedNotifications: Array<{ title: string; body: string }> })
+              .__firedNotifications,
+        ),
+      )
+      .toContainEqual(
+        expect.objectContaining({
+          title: 'Safety-blocked conversation',
+          body: 'Meera sent a new message on Lotus Clinic — mark safe to resume',
+        }),
+      );
+
+    // "updated" event refreshes silently without firing a browser notification
+    const countBeforeUpdated = await page.evaluate(
+      () => (window as unknown as { __firedNotifications: unknown[] }).__firedNotifications.length,
+    );
+    const updatedResp = await page.request.post('/api/events/test-broadcast', {
+      data: {
+        kind: 'updated',
+        conversation_id: 'conv-safety-1',
+        account_id: 'wa-clinic',
+        customer: '',
+        bot: '',
+        at: '2026-12-05T12:42:00Z',
+      },
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(updatedResp.status()).toBe(200);
+    await page.waitForTimeout(200);
+    const countAfterUpdated = await page.evaluate(
+      () => (window as unknown as { __firedNotifications: unknown[] }).__firedNotifications.length,
+    );
+    expect(countAfterUpdated).toBe(countBeforeUpdated);
 
     // 7. Backwards-compatible /dashboard/handovers route opens Conversations tab
     await page.goto('/dashboard/handovers');

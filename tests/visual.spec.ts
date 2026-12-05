@@ -109,7 +109,7 @@ const SETTINGS = {
     handoff_cooldown_mins: null,
     max_history_messages: null,
     defaults: {
-      idle_gap_mins: 240,
+      idle_gap_mins: 60,
       handoff_cooldown_mins: 60,
       max_history_messages: 20,
     },
@@ -121,7 +121,7 @@ const SETTINGS = {
     max: {
       idle_gap_mins: 1440,
       handoff_cooldown_mins: 1440,
-      max_history_messages: 200,
+      max_history_messages: 50,
     },
   },
   notifications: {

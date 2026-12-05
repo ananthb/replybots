@@ -251,7 +251,7 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
     let safe_body: String = msg.body.chars().take(1000).collect();
 
     let conv_key = msg.conversation_key();
-    let existing_session = get_conversation_session(
+    let mut existing_session = get_conversation_session(
         db,
         &msg.tenant_id,
         &msg.channel,
@@ -261,12 +261,12 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
     .await
     .unwrap_or(None);
 
-    // If the business owner initiated this chat from their phone (via smb_message_echoes),
-    // keep the session fresh without interrupting with an automated reply.
+    // Safety-blocked sessions stay locked forever until a human explicitly marks
+    // them safe — check BEFORE any idle-gap / cooldown logic.
     if let Some(ref existing) = existing_session {
-        if existing.ignored_reason == Some(ConversationIgnoreReason::UserInitiated) {
+        if existing.ignored_reason == Some(ConversationIgnoreReason::SafetyViolation) {
             let now = crate::helpers::now_iso();
-            let updated = build_user_initiated_followup_session(existing, msg, now, generate_id);
+            let updated = build_safety_followup_session(existing, msg, now, generate_id);
             let _ = update_message_conversation_id(db, &msg.id, &updated.conversation_id).await;
             let _ = save_conversation_session(
                 db,
@@ -277,17 +277,63 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
                 &updated,
             )
             .await;
+            let event_kind = safety_followup_event_kind(&updated);
             emit_conversation_event(
                 env,
                 db,
                 msg,
-                "new_reply",
+                event_kind,
                 &updated.conversation_id,
                 &updated.last_inbound_at,
                 updated.customer_name.as_deref(),
             )
             .await;
             return Ok(());
+        }
+    }
+
+    let onboarding = get_onboarding(db, &msg.tenant_id).await?;
+    let window = onboarding.conversation.resolve();
+
+    // If the business owner initiated this chat from their phone (via smb_message_echoes),
+    // stay muted while within the idle gap; once idle_gap_mins has elapsed, clear
+    // UserInitiated so the bot is free to reply again.
+    if let Some(ref existing) = existing_session {
+        if existing.ignored_reason == Some(ConversationIgnoreReason::UserInitiated) {
+            let age_mins = age_minutes(&existing.last_inbound_at);
+            match decide_existing_session_gate(existing, age_mins, window.idle_gap_mins) {
+                ExistingSessionGate::UserInitiatedMuted => {
+                    let now = crate::helpers::now_iso();
+                    let updated =
+                        build_user_initiated_followup_session(existing, msg, now, generate_id);
+                    let _ =
+                        update_message_conversation_id(db, &msg.id, &updated.conversation_id).await;
+                    let _ = save_conversation_session(
+                        db,
+                        &msg.tenant_id,
+                        &msg.channel,
+                        &msg.channel_account_id,
+                        &conv_key,
+                        &updated,
+                    )
+                    .await;
+                    emit_conversation_event(
+                        env,
+                        db,
+                        msg,
+                        "new_reply",
+                        &updated.conversation_id,
+                        &updated.last_inbound_at,
+                        updated.customer_name.as_deref(),
+                    )
+                    .await;
+                    return Ok(());
+                }
+                ExistingSessionGate::SafetyLocked => unreachable!(),
+                ExistingSessionGate::Continue => {
+                    existing_session = None;
+                }
+            }
         }
     }
 
@@ -355,12 +401,11 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
         ""
     };
 
-    let onboarding = if use_ai {
-        let o = get_onboarding(db, &msg.tenant_id).await?;
-        if o.profile_safety.status == SafetyStatus::Rejected
-            && !o.business.name.trim().is_empty()
-            && o.profile_safety.content_hash.as_deref()
-                == Some(crate::helpers::sha256_hex(&o.business.name).as_str())
+    if use_ai {
+        if onboarding.profile_safety.status == SafetyStatus::Rejected
+            && !onboarding.business.name.trim().is_empty()
+            && onboarding.profile_safety.content_hash.as_deref()
+                == Some(crate::helpers::sha256_hex(&onboarding.business.name).as_str())
         {
             console_log!(
                 "Profile rejected by safety for tenant {}, skipping AI reply",
@@ -371,33 +416,24 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
                 .await;
             return Ok(());
         }
-        Some(o)
-    } else {
-        if let Some(idx) = matched_rule_idx {
-            let text = &effective_rules[idx].reply_text;
-            let text_hash = crate::helpers::sha256_hex(text);
-            let safety_hash = crate::helpers::sha256_hex(&safety_text);
-            if info.canned_safety.status == SafetyStatus::Rejected
-                && (info.canned_safety.content_hash.as_deref() == Some(safety_hash.as_str())
-                    || info.canned_safety.content_hash.as_deref() == Some(text_hash.as_str()))
-            {
-                console_log!(
-                    "Canned reply rejected by safety for account {}, skipping reply",
-                    msg.channel_account_id
-                );
-                crate::metrics::record(env, "whatsapp", "safety_rejected", "canned_reply");
-                persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
-                    .await;
-                return Ok(());
-            }
+    } else if let Some(idx) = matched_rule_idx {
+        let text = &effective_rules[idx].reply_text;
+        let text_hash = crate::helpers::sha256_hex(text);
+        let safety_hash = crate::helpers::sha256_hex(&safety_text);
+        if info.canned_safety.status == SafetyStatus::Rejected
+            && (info.canned_safety.content_hash.as_deref() == Some(safety_hash.as_str())
+                || info.canned_safety.content_hash.as_deref() == Some(text_hash.as_str()))
+        {
+            console_log!(
+                "Canned reply rejected by safety for account {}, skipping reply",
+                msg.channel_account_id
+            );
+            crate::metrics::record(env, "whatsapp", "safety_rejected", "canned_reply");
+            persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
+                .await;
+            return Ok(());
         }
-        None
-    };
-
-    let window = onboarding
-        .as_ref()
-        .map(|o| o.conversation.resolve())
-        .unwrap_or_else(|| ConversationConfig::default().resolve());
+    }
 
     enum HandoffMode {
         None,
@@ -458,6 +494,7 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
             customer_phone: Some(msg.sender.clone()),
             customer_name: merge_customer_name(&msg.sender_name, existing_session.as_ref()),
             ignored_reason: None,
+            safety_human_responded: false,
         };
         let _ = save_conversation_session(
             db,
@@ -727,6 +764,7 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
         customer_phone: Some(msg.sender.clone()),
         customer_name: merge_customer_name(&msg.sender_name, existing_session.as_ref()),
         ignored_reason: None,
+        safety_human_responded: false,
     };
     if let Err(e) = save_conversation_session(
         db,
@@ -777,6 +815,67 @@ fn merge_customer_name(sender_name: &Option<String>, existing: Option<&Session>)
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExistingSessionGate {
+    SafetyLocked,
+    UserInitiatedMuted,
+    Continue,
+}
+
+fn decide_existing_session_gate(
+    existing: &Session,
+    age_mins: Option<i64>,
+    idle_gap_mins: i64,
+) -> ExistingSessionGate {
+    if existing.ignored_reason == Some(ConversationIgnoreReason::SafetyViolation) {
+        return ExistingSessionGate::SafetyLocked;
+    }
+    if existing.ignored_reason == Some(ConversationIgnoreReason::UserInitiated) {
+        let idle_elapsed = match age_mins {
+            Some(mins) => mins >= idle_gap_mins,
+            None => true,
+        };
+        if !idle_elapsed {
+            return ExistingSessionGate::UserInitiatedMuted;
+        }
+    }
+    ExistingSessionGate::Continue
+}
+
+fn safety_followup_event_kind(session: &Session) -> &'static str {
+    if session.safety_human_responded {
+        "updated"
+    } else {
+        "safety_reply"
+    }
+}
+
+fn build_safety_followup_session<F>(
+    existing: &Session,
+    msg: &InboundMessage,
+    now: String,
+    new_id: F,
+) -> Session
+where
+    F: FnOnce() -> String,
+{
+    let conversation_id = if existing.conversation_id.is_empty() {
+        new_id()
+    } else {
+        existing.conversation_id.clone()
+    };
+    Session {
+        last_inbound_at: now,
+        handoff: None,
+        conversation_id,
+        messages: existing.messages.clone(),
+        customer_phone: Some(msg.sender.clone()),
+        customer_name: merge_customer_name(&msg.sender_name, Some(existing)),
+        ignored_reason: Some(ConversationIgnoreReason::SafetyViolation),
+        safety_human_responded: existing.safety_human_responded,
+    }
+}
+
 fn build_user_initiated_followup_session<F>(
     existing: &Session,
     msg: &InboundMessage,
@@ -799,6 +898,7 @@ where
         customer_phone: Some(msg.sender.clone()),
         customer_name: merge_customer_name(&msg.sender_name, Some(existing)),
         ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+        safety_human_responded: false,
     }
 }
 
@@ -824,6 +924,7 @@ where
         customer_phone: Some(msg.sender.clone()),
         customer_name: merge_customer_name(&msg.sender_name, existing),
         ignored_reason: Some(ConversationIgnoreReason::SafetyViolation),
+        safety_human_responded: existing.map(|s| s.safety_human_responded).unwrap_or(false),
     }
 }
 
@@ -1139,6 +1240,7 @@ mod history_tests {
             customer_phone: Some("919820099999".into()),
             customer_name: None,
             ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+            safety_human_responded: false,
         };
         let inbound = InboundMessage {
             id: "msg-1".into(),
@@ -1208,6 +1310,7 @@ mod history_tests {
             customer_phone: Some("919820088888".into()),
             customer_name: Some("Vikram".into()),
             ignored_reason: None,
+            safety_human_responded: false,
         };
         let updated = build_safety_ignored_session(
             Some(&existing),
@@ -1220,6 +1323,76 @@ mod history_tests {
         assert_eq!(
             updated.ignored_reason,
             Some(ConversationIgnoreReason::SafetyViolation)
+        );
+    }
+
+    #[test]
+    fn safety_violation_never_resets_after_idle_gap_and_notifies_until_human_responds() {
+        let safety_unanswered = Session {
+            last_inbound_at: "2020-01-01T00:00:00Z".into(),
+            handoff: None,
+            conversation_id: "conv-safety-lock".into(),
+            messages: vec![],
+            customer_phone: Some("919820088888".into()),
+            customer_name: Some("Meera".into()),
+            ignored_reason: Some(ConversationIgnoreReason::SafetyViolation),
+            safety_human_responded: false,
+        };
+
+        // Even after years of idle time (or invalid timestamp), SafetyViolation stays locked.
+        assert_eq!(
+            decide_existing_session_gate(&safety_unanswered, Some(500_000), 60),
+            ExistingSessionGate::SafetyLocked
+        );
+        assert_eq!(
+            decide_existing_session_gate(&safety_unanswered, None, 60),
+            ExistingSessionGate::SafetyLocked
+        );
+        assert_eq!(
+            safety_followup_event_kind(&safety_unanswered),
+            "safety_reply"
+        );
+
+        // Once human responds from WhatsApp Business App, future inbound messages stay
+        // locked and silent without firing repeated safety_reply alerts.
+        let safety_answered = Session {
+            safety_human_responded: true,
+            ..safety_unanswered.clone()
+        };
+        assert_eq!(
+            decide_existing_session_gate(&safety_answered, Some(500_000), 60),
+            ExistingSessionGate::SafetyLocked
+        );
+        assert_eq!(safety_followup_event_kind(&safety_answered), "updated");
+    }
+
+    #[test]
+    fn user_initiated_stays_muted_within_idle_gap_and_resets_after_idle_gap() {
+        let user_init = Session {
+            last_inbound_at: "2026-12-05T10:00:00Z".into(),
+            handoff: None,
+            conversation_id: "conv-user-init".into(),
+            messages: vec![],
+            customer_phone: Some("919820099999".into()),
+            customer_name: None,
+            ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+            safety_human_responded: false,
+        };
+        assert_eq!(
+            decide_existing_session_gate(&user_init, Some(30), 60),
+            ExistingSessionGate::UserInitiatedMuted
+        );
+        assert_eq!(
+            decide_existing_session_gate(&user_init, Some(59), 60),
+            ExistingSessionGate::UserInitiatedMuted
+        );
+        assert_eq!(
+            decide_existing_session_gate(&user_init, Some(60), 60),
+            ExistingSessionGate::Continue
+        );
+        assert_eq!(
+            decide_existing_session_gate(&user_init, Some(120), 60),
+            ExistingSessionGate::Continue
         );
     }
 }

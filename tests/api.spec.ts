@@ -400,6 +400,15 @@ test.describe('authenticated tenant flows', () => {
     expect(s0.notifications.handoff_email).toBe(true);
     expect(s0.locale).toBe('en-IN');
     expect(s0.currency).toBe('INR');
+    expect(s0.conversation.defaults.idle_gap_mins).toBe(60);
+    expect(s0.conversation.min.max_history_messages).toBe(4);
+    expect(s0.conversation.max.max_history_messages).toBe(50);
+
+    const badHistoryPut = await request.put('/api/settings', {
+      data: { conversation: { max_history_messages: 51 } },
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(badHistoryPut.status()).toBe(400);
 
     const settingsPut = await request.put('/api/settings', {
       data: {
