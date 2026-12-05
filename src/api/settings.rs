@@ -32,10 +32,12 @@ pub struct SettingsView {
 
 #[derive(Serialize)]
 struct NotificationsView {
+    enabled: bool,
     handoff_email: bool,
     emails: Vec<String>,
     handoff_whatsapp: bool,
     whatsapp_phones: Vec<String>,
+    handoff_web_push: bool,
     whatsapp_notify_available: bool,
 }
 
@@ -114,8 +116,13 @@ async fn put(env: &Env, tenant_id: &str, body: &serde_json::Value) -> Result<Res
     let mut tenant_changed = false;
     let mut next_emails: Option<Vec<String>> = None;
     let mut enabled_whatsapp_notify = false;
+    let prev_enabled = state.notifications.enabled;
 
     if let Some(notif) = body.get("notifications") {
+        if let Some(v) = notif.get("enabled").and_then(|v| v.as_bool()) {
+            state.notifications.enabled = v;
+            onboarding_changed = true;
+        }
         if let Some(v) = notif.get("handoff_email").and_then(|v| v.as_bool()) {
             state.notifications.handoff_email = v;
             onboarding_changed = true;
@@ -151,6 +158,10 @@ async fn put(env: &Env, tenant_id: &str, body: &serde_json::Value) -> Result<Res
                 }
                 Err(message) => return super::invalid(&message),
             }
+        }
+        if let Some(v) = notif.get("handoff_web_push").and_then(|v| v.as_bool()) {
+            state.notifications.handoff_web_push = v;
+            onboarding_changed = true;
         }
     }
 
@@ -190,7 +201,7 @@ async fn put(env: &Env, tenant_id: &str, body: &serde_json::Value) -> Result<Res
     if onboarding_changed {
         storage::save_onboarding(&db, tenant_id, &state).await?;
     }
-    if enabled_whatsapp_notify {
+    if should_ensure_notify_template(&state.notifications, prev_enabled, enabled_whatsapp_notify) {
         crate::escalations::ensure_notify_template_if_configured(env, &db).await;
     }
     if let Some(value) = body.get("locale") {
@@ -348,6 +359,15 @@ fn parse_whatsapp_phones(arr: &[serde_json::Value]) -> std::result::Result<Vec<S
     Ok(cleaned)
 }
 
+fn should_ensure_notify_template(
+    notifications: &NotificationConfig,
+    prev_enabled: bool,
+    enabled_whatsapp_notify: bool,
+) -> bool {
+    notifications.enabled
+        && (enabled_whatsapp_notify || (!prev_enabled && notifications.handoff_whatsapp))
+}
+
 fn view(
     email: &str,
     conversation: &ConversationConfig,
@@ -379,6 +399,7 @@ fn view(
             },
         },
         notifications: NotificationsView {
+            enabled: notifications.enabled,
             handoff_email: notifications.handoff_email,
             emails: if !notifications.emails.is_empty() {
                 notifications.emails.clone()
@@ -389,6 +410,7 @@ fn view(
             },
             handoff_whatsapp: notifications.handoff_whatsapp,
             whatsapp_phones: notifications.whatsapp_phones.clone(),
+            handoff_web_push: notifications.handoff_web_push,
             whatsapp_notify_available,
         },
         locale: locale.to_string(),
@@ -509,5 +531,50 @@ mod tests {
 
         let bad = vec![json!("+91 97109 46563"), json!("not-a-phone")];
         assert!(parse_whatsapp_phones(&bad).is_err());
+    }
+
+    #[test]
+    fn settings_view_exposes_enabled_and_handoff_web_push() {
+        let notif = NotificationConfig {
+            enabled: false,
+            handoff_email: true,
+            emails: vec!["owner@example.com".to_string()],
+            handoff_whatsapp: true,
+            whatsapp_phones: vec!["+919710946563".to_string()],
+            handoff_web_push: false,
+        };
+        let rendered = view(
+            "owner@example.com",
+            &unset(),
+            &notif,
+            "en-IN",
+            Currency::Inr,
+            true,
+        );
+        let serialized = serde_json::to_value(&rendered).unwrap();
+        assert_eq!(serialized["notifications"]["enabled"], false);
+        assert_eq!(serialized["notifications"]["handoff_email"], true);
+        assert_eq!(serialized["notifications"]["handoff_whatsapp"], true);
+        assert_eq!(serialized["notifications"]["handoff_web_push"], false);
+    }
+
+    #[test]
+    fn should_ensure_notify_template_respects_master_switch() {
+        let disabled = NotificationConfig {
+            enabled: false,
+            handoff_whatsapp: true,
+            ..Default::default()
+        };
+        assert!(!should_ensure_notify_template(&disabled, true, true));
+        assert!(!should_ensure_notify_template(&disabled, false, true));
+
+        let enabled = NotificationConfig {
+            enabled: true,
+            handoff_whatsapp: true,
+            ..Default::default()
+        };
+        assert!(should_ensure_notify_template(&enabled, true, true));
+        assert!(should_ensure_notify_template(&enabled, false, false));
+        assert!(!should_ensure_notify_template(&enabled, true, false));
     }
 }

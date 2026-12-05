@@ -377,23 +377,44 @@ test.describe('authenticated wizard and dashboard', () => {
     await expect(app(page).locator('.balance')).toHaveText('0 credits');
     await expect(app(page).locator('.credit-input')).toBeVisible();
 
-    // Settings tab: toggle handoff_email & handoff_whatsapp and persist to Worker
+    // Settings tab: master toggle, Start all / Stop all, and individual channels persist to Worker
     await app(page).locator('.tabs a', { hasText: 'Settings' }).click();
     await expect(app(page).getByRole('heading', { name: 'Conversation timing' })).toBeVisible();
     await expect(app(page).locator('#handoff_cooldown_mins')).toHaveCount(0);
+    const masterCheckbox = app(page).locator('#notifications_enabled');
     const handoffCheckbox = app(page).locator('#handoff_email');
-    await expect(handoffCheckbox).toBeChecked();
-    await handoffCheckbox.uncheck();
     const waCheckbox = app(page).locator('#handoff_whatsapp');
+    const webPushCheckbox = app(page).locator('#handoff_web_push');
+
+    await expect(masterCheckbox).toBeChecked();
+    await expect(handoffCheckbox).toBeChecked();
     await expect(waCheckbox).not.toBeChecked();
-    await waCheckbox.check();
+    await expect(webPushCheckbox).toBeChecked();
+
+    await app(page).getByRole('button', { name: 'Stop all' }).click();
+    await expect(masterCheckbox).not.toBeChecked();
+    await expect(handoffCheckbox).not.toBeChecked();
+    await expect(waCheckbox).not.toBeChecked();
+    await expect(webPushCheckbox).not.toBeChecked();
+    await expect(app(page).getByText(/All notifications .* are paused/)).toBeVisible();
+
+    await app(page).getByRole('button', { name: 'Start all' }).click();
+    await expect(masterCheckbox).toBeChecked();
+    await expect(handoffCheckbox).toBeChecked();
+    await expect(waCheckbox).toBeChecked();
+    await expect(webPushCheckbox).toBeChecked();
+
+    await handoffCheckbox.uncheck();
+    await webPushCheckbox.uncheck();
     await app(page).locator('#whatsapp_phones').fill('+91 97109 46563, +1 (415) 555-2671');
     await app(page).getByRole('button', { name: 'Save notifications' }).click();
     await expect(app(page).locator('.banner.success')).toContainText('Saved.');
 
     await page.reload();
+    await expect(app(page).locator('#notifications_enabled')).toBeChecked();
     await expect(app(page).locator('#handoff_email')).not.toBeChecked();
     await expect(app(page).locator('#handoff_whatsapp')).toBeChecked();
+    await expect(app(page).locator('#handoff_web_push')).not.toBeChecked();
     await expect(app(page).locator('#whatsapp_phones')).toHaveValue('+919710946563\n+14155552671');
     expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
   });
@@ -922,6 +943,38 @@ test.describe('authenticated wizard and dashboard', () => {
       () => (window as unknown as { __firedNotifications: unknown[] }).__firedNotifications.length,
     );
     expect(countAfterUpdated).toBe(countBeforeUpdated);
+
+    // 6b. Disabling notifications in Settings stops browser push notifications and updates Conversations bar
+    await app(page).locator('.tabs a', { hasText: 'Settings' }).click();
+    await expect(app(page).locator('#notifications_enabled')).toBeChecked();
+    await app(page).locator('#notifications_enabled').uncheck();
+    await app(page).getByRole('button', { name: 'Save notifications' }).click();
+    await expect(app(page).locator('.banner.success')).toContainText('Saved.');
+
+    await app(page).locator('.tabs a', { hasText: 'Conversations' }).click();
+    await expect(app(page).getByText('Browser notifications paused in Settings')).toBeVisible();
+    await expect(app(page).getByText('Browser notifications on')).toHaveCount(0);
+
+    const countBeforeMutedBroadcast = await page.evaluate(
+      () => (window as unknown as { __firedNotifications: unknown[] }).__firedNotifications.length,
+    );
+    const mutedBroadcastResp = await page.request.post('/api/events/test-broadcast', {
+      data: {
+        kind: 'handover',
+        conversation_id: 'conv-muted-1',
+        account_id: 'wa-bakery',
+        customer: 'Vikram',
+        bot: 'Nutmeg Bakery',
+        at: '2026-12-05T12:45:00Z',
+      },
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(mutedBroadcastResp.status()).toBe(200);
+    await page.waitForTimeout(250);
+    const countAfterMutedBroadcast = await page.evaluate(
+      () => (window as unknown as { __firedNotifications: unknown[] }).__firedNotifications.length,
+    );
+    expect(countAfterMutedBroadcast).toBe(countBeforeMutedBroadcast);
 
     // 7. Backwards-compatible /dashboard/handovers route opens Conversations tab
     await page.goto('/dashboard/handovers');

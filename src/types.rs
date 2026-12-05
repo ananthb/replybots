@@ -556,6 +556,8 @@ pub struct BusinessInfo {
 /// Where a human handoff is announced.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct NotificationConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default = "default_true", alias = "approval_email")]
     pub handoff_email: bool,
     #[serde(default)]
@@ -564,15 +566,19 @@ pub struct NotificationConfig {
     pub handoff_whatsapp: bool,
     #[serde(default)]
     pub whatsapp_phones: Vec<String>,
+    #[serde(default = "default_true")]
+    pub handoff_web_push: bool,
 }
 
 impl Default for NotificationConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             handoff_email: true,
             emails: Vec::new(),
             handoff_whatsapp: false,
             whatsapp_phones: Vec::new(),
+            handoff_web_push: true,
         }
     }
 }
@@ -1035,5 +1041,37 @@ mod tests {
         assert_eq!(back.customer_phone.as_deref(), Some("+919820012345"));
         assert_eq!(back.customer_name.as_deref(), Some("Asha"));
         assert_eq!(back.reason.as_deref(), Some("money_word"));
+    }
+
+    #[test]
+    fn notification_config_defaults_and_legacy_deserialization() {
+        let def = NotificationConfig::default();
+        assert!(def.enabled);
+        assert!(def.handoff_email);
+        assert!(!def.handoff_whatsapp);
+        assert!(def.handoff_web_push);
+
+        let legacy = r#"{"handoff_email":false,"handoff_whatsapp":true,"whatsapp_phones":["+919710946563"]}"#;
+        let parsed: NotificationConfig = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.enabled);
+        assert!(!parsed.handoff_email);
+        assert!(parsed.handoff_whatsapp);
+        assert!(parsed.handoff_web_push);
+        assert_eq!(parsed.whatsapp_phones, vec!["+919710946563"]);
+
+        let custom = NotificationConfig {
+            enabled: false,
+            handoff_email: true,
+            emails: vec!["owner@example.com".to_string()],
+            handoff_whatsapp: true,
+            whatsapp_phones: vec!["+919710946563".to_string()],
+            handoff_web_push: false,
+        };
+        let encoded = serde_json::to_string(&custom).unwrap();
+        let round_trip: NotificationConfig = serde_json::from_str(&encoded).unwrap();
+        assert!(!round_trip.enabled);
+        assert!(round_trip.handoff_email);
+        assert!(round_trip.handoff_whatsapp);
+        assert!(!round_trip.handoff_web_push);
     }
 }
