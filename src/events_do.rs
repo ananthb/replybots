@@ -9,7 +9,7 @@ use worker::*;
 /// Metadata-only real-time event pushed to connected tenant dashboard tabs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TenantEvent {
-    /// `"new_conversation"`, `"new_reply"`, or `"handover"`.
+    /// `"new_conversation"`, `"new_reply"`, `"handover"`, `"safety_reply"`, or `"updated"`.
     pub kind: String,
     pub conversation_id: String,
     pub account_id: String,

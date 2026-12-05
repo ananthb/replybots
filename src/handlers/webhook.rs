@@ -17,6 +17,83 @@ fn build_user_initiated_session(recipient: &str, now: String, conversation_id: S
         customer_phone: Some(recipient.to_string()),
         customer_name: None,
         ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+        safety_human_responded: false,
+    }
+}
+
+fn apply_human_echo_to_session<F>(
+    existing: Option<&Session>,
+    recipient: &str,
+    now: String,
+    new_id: F,
+) -> (Session, &'static str)
+where
+    F: FnOnce() -> String,
+{
+    match existing {
+        Some(prev) if prev.ignored_reason == Some(ConversationIgnoreReason::SafetyViolation) => {
+            let mut next = prev.clone();
+            if next.conversation_id.is_empty() {
+                next.conversation_id = new_id();
+            }
+            if next
+                .customer_phone
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                next.customer_phone = Some(recipient.to_string());
+            }
+            next.safety_human_responded = true;
+            (next, "updated")
+        }
+        Some(prev) if prev.ignored_reason == Some(ConversationIgnoreReason::UserInitiated) => {
+            let mut next = prev.clone();
+            if next.conversation_id.is_empty() {
+                next.conversation_id = new_id();
+            }
+            next.last_inbound_at = now;
+            if next
+                .customer_phone
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                next.customer_phone = Some(recipient.to_string());
+            }
+            (next, "updated")
+        }
+        Some(prev) => {
+            let conversation_id = if prev.conversation_id.is_empty() {
+                new_id()
+            } else {
+                prev.conversation_id.clone()
+            };
+            let next = Session {
+                last_inbound_at: now.clone(),
+                handoff: Some(HandoffState {
+                    signaled_at: now,
+                    notified: true,
+                    holding_replies_sent: crate::prompt::HANDOFF_HOLDING_REPLIES,
+                    customer_phone: Some(recipient.to_string()),
+                    customer_name: prev.customer_name.clone(),
+                    reason: Some("human_replied".to_string()),
+                }),
+                conversation_id,
+                messages: prev.messages.clone(),
+                customer_phone: Some(recipient.to_string()),
+                customer_name: prev.customer_name.clone(),
+                ignored_reason: None,
+                safety_human_responded: false,
+            };
+            (next, "handover")
+        }
+        None => {
+            let session = build_user_initiated_session(recipient, now, new_id());
+            (session, "new_conversation")
+        }
     }
 }
 
@@ -183,49 +260,54 @@ pub async fn handle_webhook(
                             )
                             .await
                             .unwrap_or(None);
-                            if existing.is_none() {
-                                let now = now_iso();
-                                let conv_id = generate_id();
-                                let session = build_user_initiated_session(
+                            let now = now_iso();
+                            let (session, event_kind) = apply_human_echo_to_session(
+                                existing.as_ref(),
+                                recipient,
+                                now.clone(),
+                                generate_id,
+                            );
+                            if let Err(e) = save_conversation_session(
+                                &db,
+                                &account.tenant_id,
+                                &Channel::WhatsApp,
+                                &account.id,
+                                recipient,
+                                &session,
+                            )
+                            .await
+                            {
+                                console_log!(
+                                    "Failed to persist echo session for {}: {:?}",
                                     recipient,
-                                    now.clone(),
-                                    conv_id.clone(),
+                                    e
                                 );
-                                if let Err(e) = save_conversation_session(
-                                    &db,
-                                    &account.tenant_id,
-                                    &Channel::WhatsApp,
-                                    &account.id,
-                                    recipient,
-                                    &session,
-                                )
-                                .await
-                                {
-                                    console_log!(
-                                        "Failed to persist user-initiated session for {}: {:?}",
-                                        recipient,
-                                        e
-                                    );
+                            } else {
+                                let bot_label = if !account.name.trim().is_empty() {
+                                    account.name.clone()
                                 } else {
-                                    let bot_label = if !account.name.trim().is_empty() {
-                                        account.name.clone()
-                                    } else {
-                                        account.phone_number.clone()
-                                    };
-                                    crate::events_do::broadcast_tenant_event(
-                                        &env,
-                                        &account.tenant_id,
-                                        &crate::events_do::TenantEvent {
-                                            kind: "new_conversation".to_string(),
-                                            conversation_id: conv_id,
-                                            account_id: account.id.clone(),
-                                            customer: recipient.to_string(),
-                                            bot: bot_label,
-                                            at: now,
-                                        },
-                                    )
-                                    .await;
-                                }
+                                    account.phone_number.clone()
+                                };
+                                let customer_label = session
+                                    .customer_name
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(recipient)
+                                    .to_string();
+                                crate::events_do::broadcast_tenant_event(
+                                    &env,
+                                    &account.tenant_id,
+                                    &crate::events_do::TenantEvent {
+                                        kind: event_kind.to_string(),
+                                        conversation_id: session.conversation_id.clone(),
+                                        account_id: account.id.clone(),
+                                        customer: customer_label,
+                                        bot: bot_label,
+                                        at: now,
+                                    },
+                                )
+                                .await;
                             }
                         }
                         continue;
@@ -274,5 +356,89 @@ mod tests {
         assert_eq!(session.conversation_id, "conv-echo-1");
         assert!(session.handoff.is_none());
         assert!(session.messages.is_empty());
+        assert!(!session.safety_human_responded);
+    }
+
+    #[test]
+    fn human_echo_on_active_session_hands_over_and_mutes_immediately() {
+        let active = Session {
+            last_inbound_at: "2026-12-05T11:30:00.000Z".to_string(),
+            handoff: None,
+            conversation_id: "conv-active-1".to_string(),
+            messages: vec![ConversationMessage {
+                role: ConversationRole::User,
+                content: "Hi".to_string(),
+                at: "2026-12-05T11:30:00.000Z".to_string(),
+            }],
+            customer_phone: Some("919820099999".to_string()),
+            customer_name: Some("Asha".to_string()),
+            ignored_reason: None,
+            safety_human_responded: false,
+        };
+
+        let (next, kind) = apply_human_echo_to_session(
+            Some(&active),
+            "919820099999",
+            "2026-12-05T12:00:00.000Z".to_string(),
+            || "unused".to_string(),
+        );
+        assert_eq!(kind, "handover");
+        assert_eq!(next.conversation_id, "conv-active-1");
+        assert_eq!(next.last_inbound_at, "2026-12-05T12:00:00.000Z");
+        assert_eq!(next.ignored_reason, None);
+        assert_eq!(next.customer_name.as_deref(), Some("Asha"));
+        let handoff = next.handoff.expect("handoff must be set");
+        assert!(handoff.notified);
+        assert_eq!(
+            handoff.holding_replies_sent,
+            crate::prompt::HANDOFF_HOLDING_REPLIES
+        );
+        assert_eq!(handoff.reason.as_deref(), Some("human_replied"));
+        assert_eq!(handoff.signaled_at, "2026-12-05T12:00:00.000Z");
+    }
+
+    #[test]
+    fn human_echo_on_safety_session_preserves_lock_and_sets_responded() {
+        let safety = Session {
+            last_inbound_at: "2026-12-05T10:00:00.000Z".to_string(),
+            handoff: None,
+            conversation_id: "conv-safety-1".to_string(),
+            messages: vec![],
+            customer_phone: Some("919820088888".to_string()),
+            customer_name: Some("Meera".to_string()),
+            ignored_reason: Some(ConversationIgnoreReason::SafetyViolation),
+            safety_human_responded: false,
+        };
+
+        let (next, kind) = apply_human_echo_to_session(
+            Some(&safety),
+            "919820088888",
+            "2026-12-05T12:00:00.000Z".to_string(),
+            || "unused".to_string(),
+        );
+        assert_eq!(kind, "updated");
+        assert_eq!(
+            next.ignored_reason,
+            Some(ConversationIgnoreReason::SafetyViolation)
+        );
+        assert!(next.safety_human_responded);
+        assert!(next.handoff.is_none());
+    }
+
+    #[test]
+    fn human_echo_without_session_creates_user_initiated() {
+        let (next, kind) = apply_human_echo_to_session(
+            None,
+            "919820077777",
+            "2026-12-05T12:00:00.000Z".to_string(),
+            || "conv-new-1".to_string(),
+        );
+        assert_eq!(kind, "new_conversation");
+        assert_eq!(next.conversation_id, "conv-new-1");
+        assert_eq!(
+            next.ignored_reason,
+            Some(ConversationIgnoreReason::UserInitiated)
+        );
+        assert!(next.handoff.is_none());
     }
 }

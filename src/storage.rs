@@ -618,6 +618,18 @@ pub async fn update_message_conversation_id(
 // ============================================================================
 
 const SESSION_TTL: i64 = 24 * 60 * 60;
+pub const SAFETY_LOCK_TTL: i64 = 100 * 365 * 24 * 60 * 60;
+
+/// Compute the D1 `expires_at` epoch timestamp for a conversation session.
+/// Safety-blocked sessions never expire automatically — they remain locked
+/// until a human explicitly marks them safe.
+pub fn session_expires_at(state: &Session, now_secs: i64) -> i64 {
+    if state.ignored_reason == Some(ConversationIgnoreReason::SafetyViolation) {
+        now_secs + SAFETY_LOCK_TTL
+    } else {
+        now_secs + SESSION_TTL
+    }
+}
 
 fn conversation_session_key(
     tenant_id: &str,
@@ -710,7 +722,7 @@ pub async fn save_conversation_session(
     let key = conversation_session_key(tenant_id, channel, channel_account_id, conversation_key);
     let json = serde_json::to_string(state).map_err(|e| Error::from(format!("JSON error: {e}")))?;
     let now = now_epoch_secs();
-    let expires_at = now + SESSION_TTL;
+    let expires_at = session_expires_at(state, now);
     let updated_at = now_iso();
     let _ = db
         .prepare("DELETE FROM conversation_sessions WHERE expires_at <= ?")
@@ -1508,6 +1520,26 @@ mod tests {
         );
         // Expired handover still becomes None (unlabeled).
         assert_eq!(classify_conversation_status(&handover, past, now), None);
+    }
+
+    #[test]
+    fn session_expires_at_locks_safety_violation_for_100_years() {
+        let now = 1_700_000_000;
+        let normal = Session::default();
+        assert_eq!(session_expires_at(&normal, now), now + SESSION_TTL);
+
+        let user_init = Session {
+            ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+            ..Default::default()
+        };
+        assert_eq!(session_expires_at(&user_init, now), now + SESSION_TTL);
+
+        let safety = Session {
+            ignored_reason: Some(ConversationIgnoreReason::SafetyViolation),
+            ..Default::default()
+        };
+        assert_eq!(session_expires_at(&safety, now), now + SAFETY_LOCK_TTL);
+        assert!(session_expires_at(&safety, now) > now + 99 * 365 * 24 * 60 * 60);
     }
 
     #[test]

@@ -1083,7 +1083,7 @@ type alias ConversationBounds =
 
 defaultBounds : ConversationBounds
 defaultBounds =
-    { idleGapMins = 240
+    { idleGapMins = 60
     , handoffCooldownMins = 60
     , maxHistoryMessages = 20
     }
@@ -1101,7 +1101,7 @@ defaultMaxBounds : ConversationBounds
 defaultMaxBounds =
     { idleGapMins = 1440
     , handoffCooldownMins = 1440
-    , maxHistoryMessages = 200
+    , maxHistoryMessages = 50
     }
 
 
