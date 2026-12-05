@@ -401,7 +401,7 @@ test.describe('authenticated tenant flows', () => {
     expect(s0.notifications.handoff_email).toBe(true);
     expect(s0.notifications.handoff_whatsapp).toBe(false);
     expect(s0.notifications.handoff_web_push).toBe(true);
-    expect(s0.notifications.whatsapp_phones).toEqual([]);
+    expect(s0.notifications.whatsapp_phones).toBeUndefined();
     expect(typeof s0.notifications.whatsapp_notify_available).toBe('boolean');
     expect(s0.locale).toBe('en-IN');
     expect(s0.currency).toBe('INR');
@@ -415,12 +415,6 @@ test.describe('authenticated tenant flows', () => {
     });
     expect(badHistoryPut.status()).toBe(400);
 
-    const badWhatsappPhonePut = await request.put('/api/settings', {
-      data: { notifications: { handoff_whatsapp: true, whatsapp_phones: ['123'] } },
-      headers: { 'X-Replybots-Request': '1' },
-    });
-    expect(badWhatsappPhonePut.status()).toBe(400);
-
     const settingsPut = await request.put('/api/settings', {
       data: {
         notifications: {
@@ -428,7 +422,6 @@ test.describe('authenticated tenant flows', () => {
           handoff_email: false,
           handoff_whatsapp: true,
           handoff_web_push: false,
-          whatsapp_phones: ['+91 97109 46563', '91-97109-46563', '+1 (415) 555-2671'],
         },
         conversation: { idle_gap_mins: 120, handoff_cooldown_mins: 30, max_history_messages: 12 },
         locale: 'en-US',
@@ -442,7 +435,7 @@ test.describe('authenticated tenant flows', () => {
     expect(s1.notifications.handoff_email).toBe(false);
     expect(s1.notifications.handoff_whatsapp).toBe(true);
     expect(s1.notifications.handoff_web_push).toBe(false);
-    expect(s1.notifications.whatsapp_phones).toEqual(['+919710946563', '+14155552671']);
+    expect(s1.notifications.whatsapp_phones).toBeUndefined();
     expect(s1.conversation.idle_gap_mins).toBe(120);
     expect(s1.conversation.handoff_cooldown_mins).toBe(30);
     expect(s1.conversation.max_history_messages).toBe(12);

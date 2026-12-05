@@ -406,7 +406,7 @@ test.describe('authenticated wizard and dashboard', () => {
 
     await handoffCheckbox.uncheck();
     await webPushCheckbox.uncheck();
-    await app(page).locator('#whatsapp_phones').fill('+91 97109 46563, +1 (415) 555-2671');
+    await expect(app(page).locator('#whatsapp_phones')).toHaveCount(0);
     await app(page).getByRole('button', { name: 'Save notifications' }).click();
     await expect(app(page).locator('.banner.success')).toContainText('Saved.');
 
@@ -415,7 +415,7 @@ test.describe('authenticated wizard and dashboard', () => {
     await expect(app(page).locator('#handoff_email')).not.toBeChecked();
     await expect(app(page).locator('#handoff_whatsapp')).toBeChecked();
     await expect(app(page).locator('#handoff_web_push')).not.toBeChecked();
-    await expect(app(page).locator('#whatsapp_phones')).toHaveValue('+919710946563\n+14155552671');
+    await expect(app(page).locator('#whatsapp_phones')).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
   });
 

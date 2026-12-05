@@ -68,7 +68,6 @@ type alias SettingsForm =
     , handoffEmail : Bool
     , handoffWhatsapp : Bool
     , handoffWebPush : Bool
-    , whatsappPhones : String
     , locale : String
     , currency : String
     }
@@ -83,7 +82,6 @@ emptySettingsForm =
     , handoffEmail = True
     , handoffWhatsapp = False
     , handoffWebPush = True
-    , whatsappPhones = ""
     , locale = ""
     , currency = ""
     }
@@ -110,7 +108,6 @@ formFromSettings s =
     , handoffEmail = s.notifications.handoffEmail
     , handoffWhatsapp = s.notifications.handoffWhatsapp
     , handoffWebPush = s.notifications.handoffWebPush
-    , whatsappPhones = String.join "\n" s.notifications.whatsappPhones
     , locale = s.locale
     , currency = s.currency
     }
@@ -290,7 +287,6 @@ type Msg
     | SetHandoffEmail Bool
     | SetHandoffWhatsapp Bool
     | SetHandoffWebPush Bool
-    | SetWhatsappPhones String
     | SaveNotifications
     | SetLocaleField String
     | SetCurrencyField String
@@ -998,24 +994,10 @@ update msg model =
             in
             ( { model | settingsForm = { form | handoffWebPush = checked } }, Cmd.none )
 
-        SetWhatsappPhones raw ->
-            let
-                form =
-                    model.settingsForm
-            in
-            ( { model | settingsForm = { form | whatsappPhones = raw } }, Cmd.none )
-
         SaveNotifications ->
             let
                 cleanedEmails =
                     model.settingsForm.emails
-                        |> List.map String.trim
-                        |> List.filter (not << String.isEmpty)
-
-                cleanedWhatsappPhones =
-                    model.settingsForm.whatsappPhones
-                        |> String.split "\n"
-                        |> List.concatMap (String.split ",")
                         |> List.map String.trim
                         |> List.filter (not << String.isEmpty)
             in
@@ -1025,7 +1007,6 @@ update msg model =
                 , handoffEmail = model.settingsForm.handoffEmail
                 , emails = cleanedEmails
                 , handoffWhatsapp = model.settingsForm.handoffWhatsapp
-                , whatsappPhones = cleanedWhatsappPhones
                 , handoffWebPush = model.settingsForm.handoffWebPush
                 }
                 SavedSettings
@@ -2520,15 +2501,7 @@ notificationsCard model =
                     , onCheck = SetHandoffWhatsapp
                     }
                 , p [ class "hint" ]
-                    [ text "Sends a WhatsApp alert with a direct wa.me link to open the customer's WhatsApp chat. Customer message bodies are never included." ]
-                , Ui.textarea
-                    { id = "whatsapp_phones"
-                    , label = "Admin WhatsApp phone numbers"
-                    , value = form.whatsappPhones
-                    , hint = "Comma or newline separated, with country code (e.g. +91 97109 46563). Up to 5 numbers."
-                    , rows = 3
-                    , onInput = SetWhatsappPhones
-                    }
+                    [ text "Sends a WhatsApp alert to your connected WhatsApp number(s) with a direct wa.me link to open the customer's chat. Customer message bodies are never included." ]
                 ]
             , div
                 [ classList
