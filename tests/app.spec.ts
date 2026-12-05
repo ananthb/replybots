@@ -419,7 +419,7 @@ test.describe('authenticated wizard and dashboard', () => {
     expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
   });
 
-  test('email notifications toggle stays disabled until an email address is entered', async ({
+  test('email notifications toggle stays disabled until a valid email address is entered', async ({
     page,
     consoleErrors,
   }) => {
@@ -442,21 +442,44 @@ test.describe('authenticated wizard and dashboard', () => {
     const emailInput = app(page).locator('#notification_email_0');
     const handoffEmail = app(page).locator('#handoff_email');
     const hint = app(page).getByText(
-      'Add at least one email address to enable email notifications.',
+      'Add an email address to enable email notifications.',
     );
 
+    await expect(emailInput).toHaveAttribute('type', 'email');
     await expect(handoffEmail).toBeEnabled();
     await expect(handoffEmail).toBeChecked();
     await expect(hint).toHaveCount(0);
 
-    // Clearing the email input automatically turns Email off and disables the toggle.
+    // Invalid email text automatically turns Email off and disables the toggle.
+    await emailInput.fill('not-an-email');
+    await expect(handoffEmail).not.toBeChecked();
+    await expect(handoffEmail).toBeDisabled();
+    await expect(hint).toBeVisible();
+
+    // Additional email inputs also use type="email", and adding a valid email enables the toggle.
+    await app(page).getByRole('button', { name: '+ Add email' }).click();
+    const secondEmailInput = app(page).locator('#notification_email_1');
+    await expect(secondEmailInput).toHaveAttribute('type', 'email');
+    await secondEmailInput.fill('ops@example.com');
+    await expect(handoffEmail).toBeEnabled();
+    await expect(hint).toHaveCount(0);
+
+    await app(page)
+      .locator('.email-row')
+      .nth(1)
+      .getByRole('button', { name: 'Remove' })
+      .click();
+    await expect(handoffEmail).toBeDisabled();
+    await expect(hint).toBeVisible();
+
+    // Clearing the email input keeps Email off and disabled.
     await emailInput.fill('');
     await expect(handoffEmail).not.toBeChecked();
     await expect(handoffEmail).toBeDisabled();
     await expect(hint).toBeVisible();
     await expect(emailInput).toBeEditable();
 
-    // Start all turns on WhatsApp and Web push, while Email remains off with no address.
+    // Start all turns on WhatsApp and Web push, while Email remains off with no valid address.
     await app(page).getByRole('button', { name: 'Start all' }).click();
     await expect(app(page).locator('#notifications_enabled')).toBeChecked();
     await expect(app(page).locator('#handoff_whatsapp')).toBeChecked();
@@ -472,7 +495,7 @@ test.describe('authenticated wizard and dashboard', () => {
     await expect(app(page).locator('#handoff_email')).toBeDisabled();
     await expect(hint).toBeVisible();
 
-    // Entering an email enables the toggle so the user can turn Email notifications on.
+    // Entering a valid email enables the toggle so the user can turn Email notifications on.
     const nextEmail = `alerts-${unique}@local.test`;
     await app(page).locator('#notification_email_0').fill(nextEmail);
     await expect(hint).toHaveCount(0);

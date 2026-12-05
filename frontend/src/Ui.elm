@@ -4,6 +4,7 @@ module Ui exposing
     , card
     , colorCard
     , field
+    , fieldWith
     , footer
     , header
     , linkButton
@@ -141,6 +142,30 @@ field :
     }
     -> Html msg
 field config =
+    fieldWith
+        { id = config.id
+        , label = config.label
+        , inputType = "text"
+        , value = config.value
+        , hint = config.hint
+        , required = config.required
+        , onInput = config.onInput
+        }
+
+
+{-| A labelled input with an explicit HTML `type` (e.g. "email").
+-}
+fieldWith :
+    { id : String
+    , label : String
+    , inputType : String
+    , value : String
+    , hint : String
+    , required : Bool
+    , onInput : String -> msg
+    }
+    -> Html msg
+fieldWith config =
     div [ class "field" ]
         [ label [ for config.id ]
             [ text config.label
@@ -153,7 +178,7 @@ field config =
         , input
             [ id config.id
             , name config.id
-            , type_ "text"
+            , type_ config.inputType
             , value config.value
             , onInput config.onInput
             ]
