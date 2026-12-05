@@ -12,6 +12,7 @@ module Ui exposing
     , spinner
     , textarea
     , toggle
+    , toggleWith
     )
 
 {-| Shared view pieces.
@@ -195,12 +196,24 @@ textarea config =
 
 toggle : { id : String, label : String, checked : Bool, onCheck : Bool -> msg } -> Html msg
 toggle config =
+    toggleWith
+        { id = config.id
+        , label = config.label
+        , checked = config.checked
+        , disabled = False
+        , onCheck = config.onCheck
+        }
+
+
+toggleWith : { id : String, label : String, checked : Bool, disabled : Bool, onCheck : Bool -> msg } -> Html msg
+toggleWith config =
     div [ class "field field-toggle" ]
         [ input
             [ id config.id
             , name config.id
             , type_ "checkbox"
             , Html.Attributes.checked config.checked
+            , disabled config.disabled
             , onCheck config.onCheck
             ]
             []
