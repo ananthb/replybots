@@ -44,6 +44,50 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
         ["wizard", rest @ ..] => wizard::handle(req, env, rest).await,
 
         // --- signed-in app --------------------------------------------
+        ["events"] if method == Method::Get => {
+            let tenant_id = match require_tenant(&req, &env).await {
+                Ok(t) => t,
+                Err(r) => return r,
+            };
+            crate::events_do::handle_ws_connect(req, env, &tenant_id).await
+        }
+        ["events", "test-broadcast"]
+            if method == Method::Post && crate::dev_bypass::active(&env) =>
+        {
+            let tenant_id = match require_tenant(&req, &env).await {
+                Ok(t) => t,
+                Err(r) => return r,
+            };
+            let mut req = req;
+            let body = match read_json(&mut req).await {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let event = crate::events_do::TenantEvent {
+                kind: {
+                    let k = field(&body, "kind");
+                    if k.is_empty() {
+                        "new_reply".to_string()
+                    } else {
+                        k
+                    }
+                },
+                conversation_id: field(&body, "conversation_id"),
+                account_id: field(&body, "account_id"),
+                customer: field(&body, "customer"),
+                bot: field(&body, "bot"),
+                at: {
+                    let a = field(&body, "at");
+                    if a.is_empty() {
+                        crate::helpers::now_iso()
+                    } else {
+                        a
+                    }
+                },
+            };
+            crate::events_do::broadcast_tenant_event(&env, &tenant_id, &event).await;
+            json(&serde_json::json!({ "ok": true }))
+        }
         ["whatsapp", rest @ ..] => whatsapp::handle(req, env, rest).await,
         ["billing", rest @ ..] => billing::handle(req, env, rest).await,
         ["settings", rest @ ..] => settings::handle(req, env, rest).await,

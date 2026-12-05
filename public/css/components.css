@@ -41,6 +41,8 @@
 .color-bar-green  { border-top: 3px solid var(--emerald); }
 .color-bar-amber  { border-top: 3px solid var(--amber); }
 .color-bar-violet { border-top: 3px solid var(--violet); }
+.color-bar-red    { border-top: 3px solid var(--danger); }
+.color-bar-muted  { border-top: 3px solid var(--hair-2); }
 
 /* The loading state for a whole panel. */
 .spinner {
@@ -97,6 +99,16 @@
   border-color: var(--amber);
   color: var(--ink);
   background: var(--amber-soft);
+}
+.pill-muted {
+  border-color: var(--hair-2);
+  color: var(--muted);
+  background: var(--cream-2);
+}
+.pill-danger {
+  border-color: var(--danger);
+  color: var(--ink);
+  background: var(--danger-soft);
 }
 
 /* Prompt blocks. */
@@ -811,7 +823,8 @@
   align-items: baseline;
   gap: 8px;
 }
-.handover-customer h2 {
+.handover-customer h2,
+.handover-customer h3 {
   margin: 0;
 }
 .handover-meta {
@@ -823,6 +836,65 @@
   font-family: var(--f-mono);
   font-size: 12.5px;
   color: var(--ink-2);
+}
+.conversations-toolbar {
+  align-items: center;
+}
+.conversations-notify-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.conversations-notify-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.conversations-expired-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+.conversations-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.conversation-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.conversation-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--hair);
+}
+.conversation-group-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.conversations-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+}
+.conversations-pagination-info {
+  font-family: var(--f-mono);
+  font-size: 12.5px;
 }
 
 .email-list {

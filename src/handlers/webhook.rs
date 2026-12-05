@@ -3,10 +3,22 @@
 use worker::*;
 
 use crate::channel;
-use crate::helpers::generate_id;
+use crate::helpers::{generate_id, now_iso};
 use crate::pipeline;
 use crate::storage::*;
 use crate::types::*;
+
+fn build_user_initiated_session(recipient: &str, now: String, conversation_id: String) -> Session {
+    Session {
+        last_inbound_at: now,
+        handoff: None,
+        conversation_id,
+        messages: Vec::new(),
+        customer_phone: Some(recipient.to_string()),
+        customer_name: None,
+        ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+    }
+}
 
 /// Handle /webhook/* routes
 pub async fn handle_webhook(
@@ -108,11 +120,11 @@ pub async fn handle_webhook(
 
             for entry in &body.entry {
                 for change in &entry.changes {
-                    if change.field != "messages" {
-                        continue;
-                    }
-
-                    if change.value.messages.is_empty() {
+                    let is_messages =
+                        change.field == "messages" && !change.value.messages.is_empty();
+                    let is_echoes = change.field == "smb_message_echoes"
+                        && !change.value.message_echoes.is_empty();
+                    if !is_messages && !is_echoes {
                         continue;
                     }
 
@@ -156,6 +168,69 @@ pub async fn handle_webhook(
                         let _ = save_whatsapp_account(&db, &account).await;
                     }
 
+                    if is_echoes {
+                        for echo in &change.value.message_echoes {
+                            let recipient = echo.to.trim();
+                            if recipient.is_empty() {
+                                continue;
+                            }
+                            let existing = get_conversation_session(
+                                &db,
+                                &account.tenant_id,
+                                &Channel::WhatsApp,
+                                &account.id,
+                                recipient,
+                            )
+                            .await
+                            .unwrap_or(None);
+                            if existing.is_none() {
+                                let now = now_iso();
+                                let conv_id = generate_id();
+                                let session = build_user_initiated_session(
+                                    recipient,
+                                    now.clone(),
+                                    conv_id.clone(),
+                                );
+                                if let Err(e) = save_conversation_session(
+                                    &db,
+                                    &account.tenant_id,
+                                    &Channel::WhatsApp,
+                                    &account.id,
+                                    recipient,
+                                    &session,
+                                )
+                                .await
+                                {
+                                    console_log!(
+                                        "Failed to persist user-initiated session for {}: {:?}",
+                                        recipient,
+                                        e
+                                    );
+                                } else {
+                                    let bot_label = if !account.name.trim().is_empty() {
+                                        account.name.clone()
+                                    } else {
+                                        account.phone_number.clone()
+                                    };
+                                    crate::events_do::broadcast_tenant_event(
+                                        &env,
+                                        &account.tenant_id,
+                                        &crate::events_do::TenantEvent {
+                                            kind: "new_conversation".to_string(),
+                                            conversation_id: conv_id,
+                                            account_id: account.id.clone(),
+                                            customer: recipient.to_string(),
+                                            bot: bot_label,
+                                            at: now,
+                                        },
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
                     // Parse into unified messages via channel adapter
                     let messages = channel::whatsapp::parse_inbound(change, &account);
 
@@ -175,5 +250,29 @@ pub async fn handle_webhook(
         }
 
         _ => Response::error("Not Found", 404),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_user_initiated_session_marks_ignored_and_sets_customer_phone() {
+        let session = build_user_initiated_session(
+            "919820099999",
+            "2026-12-05T12:00:00.000Z".to_string(),
+            "conv-echo-1".to_string(),
+        );
+        assert_eq!(
+            session.ignored_reason,
+            Some(ConversationIgnoreReason::UserInitiated)
+        );
+        assert_eq!(session.customer_phone.as_deref(), Some("919820099999"));
+        assert_eq!(session.customer_name, None);
+        assert_eq!(session.last_inbound_at, "2026-12-05T12:00:00.000Z");
+        assert_eq!(session.conversation_id, "conv-echo-1");
+        assert!(session.handoff.is_none());
+        assert!(session.messages.is_empty());
     }
 }

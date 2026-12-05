@@ -1,7 +1,11 @@
 port module Ports exposing
     ( MetaSignupOutcome(..)
     , PaymentOutcome
+    , TenantEvent
+    , connectEvents
     , decodeMetaSignupOutcome
+    , decodeTenantEvent
+    , incomingEvent
     , metaSignupOutcome
     , notificationPermissionChanged
     , openCheckout
@@ -67,7 +71,7 @@ port openMetaSignup : { appId : String, configId : String, state : String } -> C
 port metaSignupOutcome : (E.Value -> msg) -> Sub msg
 
 
-{-| Browser notifications for incoming customer handovers.
+{-| Browser notifications for incoming customer conversations and handovers.
 -}
 port requestNotificationPermission : () -> Cmd msg
 
@@ -76,6 +80,40 @@ port notificationPermissionChanged : (String -> msg) -> Sub msg
 
 
 port showBrowserNotification : { title : String, body : String, tag : String, url : String } -> Cmd msg
+
+
+{-| Real-time WebSocket stream (`/api/events`) backed by `TenantEventsDO`.
+-}
+port connectEvents : Bool -> Cmd msg
+
+
+port incomingEvent : (E.Value -> msg) -> Sub msg
+
+
+type alias TenantEvent =
+    { kind : String
+    , conversationId : String
+    , accountId : String
+    , customer : String
+    , bot : String
+    , at : String
+    }
+
+
+decodeTenantEvent : E.Value -> Maybe TenantEvent
+decodeTenantEvent value =
+    D.decodeValue tenantEventDecoder value |> Result.toMaybe
+
+
+tenantEventDecoder : D.Decoder TenantEvent
+tenantEventDecoder =
+    D.map6 TenantEvent
+        (D.field "kind" D.string)
+        (D.oneOf [ D.field "conversation_id" D.string, D.succeed "" ])
+        (D.oneOf [ D.field "account_id" D.string, D.succeed "" ])
+        (D.oneOf [ D.field "customer" D.string, D.succeed "" ])
+        (D.oneOf [ D.field "bot" D.string, D.succeed "" ])
+        (D.oneOf [ D.field "at" D.string, D.succeed "" ])
 
 
 type MetaSignupOutcome

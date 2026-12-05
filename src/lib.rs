@@ -12,6 +12,7 @@ mod crypto;
 mod dev_bypass;
 mod email;
 mod escalations;
+mod events_do;
 mod handlers;
 mod helpers;
 mod locale;
@@ -25,6 +26,7 @@ mod storage;
 mod types;
 mod whatsapp;
 
+pub use events_do::TenantEventsDO;
 pub use types::*;
 
 /// Meta Graph API version used across all Facebook/WhatsApp API calls.
@@ -135,6 +137,7 @@ fn is_app_route(path: &str) -> bool {
             | "/dashboard"
             | "/dashboard/bots"
             | "/dashboard/channels"
+            | "/dashboard/conversations"
             | "/dashboard/handovers"
             | "/dashboard/credits"
             | "/dashboard/billing"
@@ -247,8 +250,9 @@ mod route_tests {
     use super::*;
 
     #[test]
-    fn app_routes_include_handovers_and_single_segment_bot_edit() {
+    fn app_routes_include_conversations_handovers_and_single_segment_bot_edit() {
         assert!(is_app_route("/dashboard"));
+        assert!(is_app_route("/dashboard/conversations"));
         assert!(is_app_route("/dashboard/handovers"));
         assert!(is_app_route("/dashboard/bots/wa-123/edit"));
         assert!(is_app_route("/dashboard/bots/abc_456/edit"));

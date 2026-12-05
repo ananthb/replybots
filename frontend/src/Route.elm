@@ -26,7 +26,7 @@ type Route
       -- tab state so they're linkable and the back button works.
     | DashboardBots
     | DashboardBotEdit String
-    | DashboardHandovers
+    | DashboardConversations
     | DashboardBilling
     | DashboardSettings
     | NotFound
@@ -45,7 +45,8 @@ parser =
         , Parser.map DashboardBotEdit (s "dashboard" </> s "bots" </> string </> s "edit")
         , Parser.map DashboardBots (s "dashboard" </> s "bots")
         , Parser.map DashboardBots (s "dashboard" </> s "channels")
-        , Parser.map DashboardHandovers (s "dashboard" </> s "handovers")
+        , Parser.map DashboardConversations (s "dashboard" </> s "conversations")
+        , Parser.map DashboardConversations (s "dashboard" </> s "handovers")
         , Parser.map DashboardBilling (s "dashboard" </> s "credits")
         , Parser.map DashboardBilling (s "dashboard" </> s "billing")
         , Parser.map DashboardSettings (s "dashboard" </> s "settings")
@@ -91,8 +92,8 @@ toPath route =
         DashboardBotEdit id ->
             "/dashboard/bots/" ++ id ++ "/edit"
 
-        DashboardHandovers ->
-            "/dashboard/handovers"
+        DashboardConversations ->
+            "/dashboard/conversations"
 
         DashboardBilling ->
             "/dashboard/billing"

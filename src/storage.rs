@@ -3,8 +3,9 @@ use worker::*;
 
 use crate::helpers::{now_epoch_secs, now_iso};
 use crate::types::{
-    Channel, CreditEntry, InboundMessage, MessageAction, MessageDirection, OnboardingState,
-    ReplyConfig, SafetyState, Session, Tenant, TenantBilling, WhatsAppAccount,
+    Channel, ConversationIgnoreReason, CreditEntry, InboundMessage, MessageAction,
+    MessageDirection, OnboardingState, ReplyConfig, SafetyState, Session, Tenant, TenantBilling,
+    WhatsAppAccount,
 };
 
 // ============================================================================
@@ -842,6 +843,214 @@ pub struct PendingHandoverRecord {
     pub reason: Option<String>,
 }
 
+/// Metadata-only conversation record loaded from `conversation_sessions`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationRecord {
+    pub id: String,
+    pub account_id: String,
+    pub customer_phone: Option<String>,
+    pub customer_name: Option<String>,
+    pub status: Option<&'static str>,
+    pub last_inbound_at: String,
+    pub signaled_at: Option<String>,
+    pub holding_replies_sent: u32,
+    pub reason: Option<String>,
+    pub expired: bool,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationPage {
+    pub items: Vec<ConversationRecord>,
+    pub total: usize,
+    pub pending_handovers: usize,
+    pub has_more: bool,
+}
+
+/// Compute the display status badge for a conversation session.
+/// Expired rows (`expires_at <= now_secs`) return `None` (unlabeled).
+pub fn classify_conversation_status(
+    session: &Session,
+    expires_at: i64,
+    now_secs: i64,
+) -> Option<&'static str> {
+    if expires_at <= now_secs {
+        return None;
+    }
+    if session.handoff.is_some() {
+        Some("handover")
+    } else if session.ignored_reason == Some(ConversationIgnoreReason::SafetyViolation) {
+        Some("ignored_safety")
+    } else if session.ignored_reason == Some(ConversationIgnoreReason::UserInitiated) {
+        Some("ignored")
+    } else {
+        Some("active")
+    }
+}
+
+/// Filter, sort (`last_inbound_at DESC`, fallback `updated_at DESC`), count, and
+/// paginate conversation records.
+pub fn paginate_conversations(
+    mut records: Vec<ConversationRecord>,
+    include_expired: bool,
+    offset: usize,
+    limit: usize,
+) -> ConversationPage {
+    if !include_expired {
+        records.retain(|r| r.status.is_some());
+    }
+
+    records.sort_by(|a, b| {
+        let a_ts = if a.last_inbound_at.is_empty() {
+            a.updated_at.as_str()
+        } else {
+            a.last_inbound_at.as_str()
+        };
+        let b_ts = if b.last_inbound_at.is_empty() {
+            b.updated_at.as_str()
+        } else {
+            b.last_inbound_at.as_str()
+        };
+        b_ts.cmp(a_ts).then_with(|| a.id.cmp(&b.id))
+    });
+
+    let total = records.len();
+    let pending_handovers = records
+        .iter()
+        .filter(|r| r.status == Some("handover"))
+        .count();
+
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let items = records[start..end].to_vec();
+    let has_more = end < total;
+
+    ConversationPage {
+        items,
+        total,
+        pending_handovers,
+        has_more,
+    }
+}
+
+fn json_i64(row: &serde_json::Value, key: &str) -> i64 {
+    row.get(key)
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(0)
+}
+
+pub async fn list_conversations(
+    db: &D1Database,
+    tenant_id: &str,
+    include_expired: bool,
+    offset: usize,
+    limit: usize,
+) -> Result<ConversationPage> {
+    let (lower, upper) = colon_prefix_range(&format!("convsession:{tenant_id}:whatsapp:"));
+    let now = now_epoch_secs();
+    let rows = db
+        .prepare(
+            "SELECT session_key, session_json, expires_at, updated_at
+             FROM conversation_sessions
+             WHERE session_key >= ? AND session_key < ?",
+        )
+        .bind(&[lower.as_str().into(), upper.as_str().into()])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(session_key) = row.get("session_key").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some((account_id, key_hash)) = parse_whatsapp_session_key(session_key, tenant_id)
+        else {
+            continue;
+        };
+        let Some(json_str) = row.get("session_json").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Ok(session) = serde_json::from_str::<Session>(json_str) else {
+            continue;
+        };
+        let expires_at = json_i64(&row, "expires_at");
+        let updated_at = row
+            .get("updated_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let status = classify_conversation_status(&session, expires_at, now);
+        if !include_expired && status.is_none() {
+            continue;
+        }
+
+        let id = if !session.conversation_id.is_empty() {
+            session.conversation_id.clone()
+        } else {
+            key_hash.to_string()
+        };
+
+        let handoff = session.handoff.as_ref();
+        let raw_phone = session
+            .customer_phone
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .or_else(|| {
+                handoff
+                    .and_then(|h| h.customer_phone.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+            });
+        let customer_phone = match raw_phone {
+            Some(phone) => Some(phone),
+            None => get_inbound_sender_for_conversation(db, tenant_id, &session.conversation_id)
+                .await
+                .unwrap_or(None),
+        };
+        let customer_name = session
+            .customer_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .or_else(|| {
+                handoff
+                    .and_then(|h| h.customer_name.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+            });
+
+        let last_inbound_at = if !session.last_inbound_at.is_empty() {
+            session.last_inbound_at
+        } else {
+            updated_at.clone()
+        };
+
+        records.push(ConversationRecord {
+            id,
+            account_id: account_id.to_string(),
+            customer_phone,
+            customer_name,
+            status,
+            last_inbound_at,
+            signaled_at: handoff.map(|h| h.signaled_at.clone()),
+            holding_replies_sent: handoff.map(|h| h.holding_replies_sent).unwrap_or(0),
+            reason: handoff.and_then(|h| h.reason.clone()),
+            expired: expires_at <= now,
+            updated_at,
+        });
+    }
+
+    Ok(paginate_conversations(
+        records,
+        include_expired,
+        offset,
+        limit,
+    ))
+}
+
 pub async fn get_inbound_sender_for_conversation(
     db: &D1Database,
     tenant_id: &str,
@@ -1248,5 +1457,105 @@ mod tests {
         );
         assert!(other_tenant_key.ends_with(&suffix));
         assert!(!in_range(&other_tenant_key, &lower, &upper));
+    }
+
+    #[test]
+    fn classify_conversation_status_covers_all_five_states() {
+        let now = 1_700_000_000;
+        let future = now + 3600;
+        let past = now - 10;
+
+        let active = Session::default();
+        assert_eq!(
+            classify_conversation_status(&active, future, now),
+            Some("active")
+        );
+        assert_eq!(classify_conversation_status(&active, past, now), None);
+        assert_eq!(classify_conversation_status(&active, now, now), None);
+
+        let user_ignored = Session {
+            ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_conversation_status(&user_ignored, future, now),
+            Some("ignored")
+        );
+
+        let safety_ignored = Session {
+            ignored_reason: Some(ConversationIgnoreReason::SafetyViolation),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_conversation_status(&safety_ignored, future, now),
+            Some("ignored_safety")
+        );
+
+        let handover = Session {
+            handoff: Some(crate::types::HandoffState {
+                signaled_at: "2026-12-05T12:00:00Z".into(),
+                notified: true,
+                holding_replies_sent: 1,
+                customer_phone: None,
+                customer_name: None,
+                reason: Some("requested_human".into()),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_conversation_status(&handover, future, now),
+            Some("handover")
+        );
+        // Expired handover still becomes None (unlabeled).
+        assert_eq!(classify_conversation_status(&handover, past, now), None);
+    }
+
+    #[test]
+    fn paginate_conversations_filters_sorts_counts_and_slices() {
+        let mk = |id: &str, status: Option<&'static str>, ts: &str| ConversationRecord {
+            id: id.into(),
+            account_id: "wa-1".into(),
+            customer_phone: Some("+919820012345".into()),
+            customer_name: None,
+            status,
+            last_inbound_at: ts.into(),
+            signaled_at: None,
+            holding_replies_sent: 0,
+            reason: None,
+            expired: status.is_none(),
+            updated_at: ts.into(),
+        };
+
+        let all = vec![
+            mk("c-old-expired", None, "2026-12-05T08:00:00Z"),
+            mk("c-active", Some("active"), "2026-12-05T10:00:00Z"),
+            mk("c-handover", Some("handover"), "2026-12-05T12:00:00Z"),
+            mk("c-ignored", Some("ignored"), "2026-12-05T11:00:00Z"),
+            mk("c-safety", Some("ignored_safety"), "2026-12-05T09:00:00Z"),
+        ];
+
+        // Default: exclude expired, page 1 (limit 2, offset 0)
+        let page1 = paginate_conversations(all.clone(), false, 0, 2);
+        assert_eq!(page1.total, 4);
+        assert_eq!(page1.pending_handovers, 1);
+        assert!(page1.has_more);
+        let ids1: Vec<&str> = page1.items.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids1, vec!["c-handover", "c-ignored"]);
+
+        // Page 2 (limit 2, offset 2)
+        let page2 = paginate_conversations(all.clone(), false, 2, 2);
+        assert_eq!(page2.total, 4);
+        assert_eq!(page2.pending_handovers, 1);
+        assert!(!page2.has_more);
+        let ids2: Vec<&str> = page2.items.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids2, vec!["c-active", "c-safety"]);
+
+        // Include expired
+        let with_expired = paginate_conversations(all, true, 0, 10);
+        assert_eq!(with_expired.total, 5);
+        assert_eq!(with_expired.pending_handovers, 1);
+        assert!(!with_expired.has_more);
+        assert_eq!(with_expired.items.last().unwrap().id, "c-old-expired");
+        assert!(with_expired.items.last().unwrap().expired);
     }
 }
