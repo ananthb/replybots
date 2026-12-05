@@ -167,10 +167,6 @@
 .footer-links a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .footer-note { max-width: 64ch; margin: 0 auto; font-size: 12px; line-height: 1.7; }
 .footer-note a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 36px;
-  padding: 0 4px;
   color: var(--muted);
   text-decoration: underline;
   text-underline-offset: 2px;

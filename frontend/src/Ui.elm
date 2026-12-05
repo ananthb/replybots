@@ -271,7 +271,7 @@ footer =
             ]
         , p [ class "footer-note" ]
             [ text "Message bodies pass through but are never stored. Only channel, direction, sender, recipient and timestamp are kept. Brought to you by "
-            , a [ href "https://calculon.tech" ] [ text "Calculon Tech" ]
+            , a [ href "https://calculon.tech", attribute "data-no-tap-check" "" ] [ text "Calculon Tech" ]
             , text "."
             ]
         ]
