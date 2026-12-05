@@ -3,6 +3,7 @@ pub mod whatsapp;
 use worker::*;
 
 use crate::types::{Channel, InboundMessage};
+use crate::whatsapp::WhatsAppSendError;
 
 /// Dispatch an outbound reply to the matching channel adapter.
 pub async fn send_reply(
@@ -10,7 +11,7 @@ pub async fn send_reply(
     msg: &InboundMessage,
     reply: &str,
     account_token: Option<&str>,
-) -> Result<()> {
+) -> std::result::Result<(), WhatsAppSendError> {
     let target = msg.conversation_key();
     match msg.channel {
         Channel::WhatsApp => {

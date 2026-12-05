@@ -11,6 +11,8 @@ Worker name: `replybots` (compatibility date `2024-01-01`).
 | `DB` | D1 Database | `database_name = "replybots"` |
 | `AI` | Workers AI | Reply generation, injection & safety guardrails |
 | `EMAIL` | Send Email | Outbound platform-to-tenant handoff alerts |
+| `REPLY_QUEUE` | Queue Producer | `queue = "replybots-replies"` |
+| — | Queue Consumer | `queue = "replybots-replies"`, `max_retries = 2`, `dead_letter_queue = "replybots-replies-dlq"` |
 | — | Static Assets | `directory = "./public"` |
 
 ## Environment Variables (`[vars]`)
@@ -27,6 +29,7 @@ Default values in `wrangler.toml`:
 | `AI_SAFETY_MODEL` | Workers AI safety classifier (default @cf/meta/llama-guard-3-8b) | `src/safety.rs` |
 | `DEV_MODE` | Set to "1" or "true" in local dev to stub AI/safety & enable /auth/dev-login | `src/dev_bypass.rs` |
 | `EMAIL_DOMAIN` | Domain outbound handoff emails are sent from, e.g. replybots.io | `src/escalations.rs` |
+| `ENVIRONMENT` | Runtime variable | `src/pipeline.rs` |
 | `META_APP_ID` | Meta app ID (WhatsApp Embedded Signup) | `src/api/whatsapp.rs`, `src/handlers/whatsapp_signup.rs` |
 | `NOTIFY_WHATSAPP_PHONE_NUMBER_ID` | Dedicated sender Phone Number ID for WhatsApp admin alerts (optional; no-op when unset) | `src/api/settings.rs`, `src/escalations.rs` |
 | `NOTIFY_WHATSAPP_TEMPLATE_LANG` | Template language code (optional, default "en") | `src/escalations.rs` |

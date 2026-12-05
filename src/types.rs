@@ -210,14 +210,14 @@ pub fn static_rules_safety_text(bot_prompt: &str, rules: &[StaticRule]) -> Strin
     parts.join("\n")
 }
 
-pub const DEFAULT_WAIT_SECONDS: f64 = 0.75;
-pub const MAX_WAIT_SECONDS: f64 = 30.0;
+pub const DEFAULT_WAIT_SECONDS: f64 = 0.25;
+pub const MAX_WAIT_SECONDS: f64 = 5.0;
 
 pub fn default_wait_seconds() -> f64 {
     DEFAULT_WAIT_SECONDS
 }
 
-/// Clamp a user-supplied burst wait window to `[0.0, 30.0]` seconds, rounded to
+/// Clamp a user-supplied burst wait window to `[0.0, 5.0]` seconds, rounded to
 /// 0.01s (10ms) precision. Non-finite values fall back to `default_wait_seconds()`.
 pub fn normalize_wait_seconds(value: f64) -> f64 {
     if !value.is_finite() {
@@ -740,22 +740,24 @@ mod tests {
     }
 
     #[test]
-    fn reply_config_default_wait_seconds_is_zero_point_seven_five() {
-        assert_eq!(ReplyConfig::default().wait_seconds, 0.75);
-        assert_eq!(default_wait_seconds(), 0.75);
+    fn reply_config_default_wait_seconds_is_zero_point_two_five() {
+        assert_eq!(ReplyConfig::default().wait_seconds, 0.25);
+        assert_eq!(default_wait_seconds(), 0.25);
     }
 
     #[test]
     fn normalize_wait_seconds_clamps_rounds_and_handles_non_finite() {
         assert_eq!(normalize_wait_seconds(-5.0), 0.0);
         assert_eq!(normalize_wait_seconds(0.0), 0.0);
+        assert_eq!(normalize_wait_seconds(0.25), 0.25);
         assert_eq!(normalize_wait_seconds(0.75), 0.75);
         assert_eq!(normalize_wait_seconds(1.5), 1.5);
         assert_eq!(normalize_wait_seconds(1.264), 1.26);
         assert_eq!(normalize_wait_seconds(1.266), 1.27);
-        assert_eq!(normalize_wait_seconds(45.0), 30.0);
-        assert_eq!(normalize_wait_seconds(f64::NAN), 0.75);
-        assert_eq!(normalize_wait_seconds(f64::INFINITY), 0.75);
+        assert_eq!(normalize_wait_seconds(5.0), 5.0);
+        assert_eq!(normalize_wait_seconds(45.0), 5.0);
+        assert_eq!(normalize_wait_seconds(f64::NAN), 0.25);
+        assert_eq!(normalize_wait_seconds(f64::INFINITY), 0.25);
     }
 
     #[test]
