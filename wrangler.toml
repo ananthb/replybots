@@ -55,6 +55,17 @@ name = "EMAIL"
 binding = "EVENTS"
 dataset = "replybots_events"
 
+# ============================================================================
+# Durable Object for per-tenant real-time Hibernatable WebSocket events.
+# ============================================================================
+[[durable_objects.bindings]]
+name = "TENANT_EVENTS"
+class_name = "TenantEventsDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TenantEventsDO"]
+
 # `keep_vars = true` above preserves Cloudflare Dashboard variables across
 # deploys (`PUBLIC_BASE_URL`, `META_APP_ID`, `WHATSAPP_SIGNUP_CONFIG_ID`,
 # `RAZORPAY_KEY_ID`, etc.) so `wrangler.toml` stays portable for forks.
@@ -99,6 +110,10 @@ binding = "AI"
 [[previews.analytics_engine_datasets]]
 binding = "EVENTS"
 dataset = "replybots_events_preview"
+
+[[previews.durable_objects.bindings]]
+name = "TENANT_EVENTS"
+class_name = "TenantEventsDO"
 
 # ============================================================================
 # Secrets the worker reads (set via `wrangler secret put`):

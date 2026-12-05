@@ -12,21 +12,24 @@ import BotEditor
 import Browser.Navigation as Nav
 import Char
 import Format
-import Html exposing (Html, a, div, h1, h2, li, p, section, span, text, ul)
-import Html.Attributes exposing (class, classList)
-import Html.Events exposing (onClick)
+import Html exposing (Html, a, div, h1, h2, h3, input, label, li, p, section, span, text, ul)
+import Html.Attributes exposing (checked, class, classList, type_)
+import Html.Events exposing (onCheck, onClick)
 import Json.Encode as E
 import Ports
 import RemoteData exposing (RemoteData(..))
 import Route
-import Set exposing (Set)
-import Time
 import Ui
+
+
+conversationsPageSize : Int
+conversationsPageSize =
+    20
 
 
 type Tab
     = Bots
-    | Handovers
+    | Conversations
     | Billing
     | Settings
 
@@ -35,11 +38,13 @@ type alias Model =
     { key : Nav.Key
     , tab : Tab
     , channels : Api.Data Api.WhatsAppView
-    , handovers : Api.Data (List Api.Handover)
-    , seenHandoverIds : Set String
-    , handoversInitialized : Bool
-    , resolvingHandoverId : Maybe String
+    , conversations : Api.Data Api.ConversationsPage
+    , conversationsPage : Int
+    , includeExpired : Bool
+    , pendingHandoversCount : Int
+    , resolvingConversationId : Maybe String
     , notificationPermission : String
+    , testNotificationCounter : Int
     , billing : Api.Data Api.BillingView
     , settings : Api.Data Api.SettingsView
     , settingsForm : SettingsForm
@@ -111,11 +116,13 @@ init key tab maybeEditId notificationPermission initialError =
             { key = key
             , tab = tab
             , channels = NotAsked
-            , handovers = NotAsked
-            , seenHandoverIds = Set.empty
-            , handoversInitialized = False
-            , resolvingHandoverId = Nothing
+            , conversations = NotAsked
+            , conversationsPage = 0
+            , includeExpired = False
+            , pendingHandoversCount = 0
+            , resolvingConversationId = Nothing
             , notificationPermission = notificationPermission
+            , testNotificationCounter = 0
             , billing = NotAsked
             , settings = NotAsked
             , settingsForm = emptySettingsForm
@@ -130,21 +137,36 @@ init key tab maybeEditId notificationPermission initialError =
             , notice = Maybe.map (\msg -> ( "error", msg )) initialError
             }
     in
-    ( model, fetchFor tab model )
+    ( model
+    , Cmd.batch
+        [ Ports.connectEvents True
+        , fetchFor tab model
+        ]
+    )
+
+
+fetchConversationsCmd : Int -> Bool -> Cmd Msg
+fetchConversationsCmd pageIdx includeExpired =
+    Api.getConversations
+        { limit = conversationsPageSize
+        , offset = max 0 pageIdx * conversationsPageSize
+        , includeExpired = includeExpired
+        }
+        GotConversations
 
 
 fetchFor : Tab -> Model -> Cmd Msg
 fetchFor tab model =
     let
-        handoversCmd =
-            if tab == Handovers || RemoteData.isNotAsked model.handovers then
-                Api.getHandovers GotHandovers
+        conversationsCmd =
+            if tab == Conversations || RemoteData.isNotAsked model.conversations then
+                fetchConversationsCmd model.conversationsPage model.includeExpired
 
             else
                 Cmd.none
     in
     Cmd.batch
-        [ handoversCmd
+        [ conversationsCmd
         , case tab of
             Bots ->
                 Cmd.batch
@@ -160,7 +182,7 @@ fetchFor tab model =
                         Cmd.none
                     ]
 
-            Handovers ->
+            Conversations ->
                 Cmd.none
 
             Billing ->
@@ -205,13 +227,16 @@ type Msg
     = SwitchedTo Tab (Maybe String)
     | GotChannels (Api.Data Api.WhatsAppView)
     | RefreshedChannels (Api.Data Api.WhatsAppView)
-    | GotHandovers (Api.Data (List Api.Handover))
-    | PollHandovers
-    | PolledHandovers (Api.Data (List Api.Handover))
-    | ResolveHandover String
-    | ResolvedHandover String (Api.Data ())
+    | GotConversations (Api.Data Api.ConversationsPage)
+    | RefreshedConversations (Api.Data Api.ConversationsPage)
+    | IncomingEvent E.Value
+    | ToggleIncludeExpired Bool
+    | SetConversationsPage Int
+    | ResolveConversation String
+    | ResolvedConversation String (Api.Data ())
     | RequestNotificationPermission
     | NotificationPermissionChanged String
+    | SendTestNotification
     | StartMetaSignup Api.MetaSignup
     | MetaSignupCame E.Value
     | GotBilling (Api.Data Api.BillingView)
@@ -300,54 +325,123 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        GotHandovers result ->
-            handleHandoversResult False result model
+        GotConversations result ->
+            handleConversationsResult False result model
 
-        PollHandovers ->
-            ( model, Api.getHandovers PolledHandovers )
+        RefreshedConversations result ->
+            handleConversationsResult True result model
 
-        PolledHandovers result ->
-            handleHandoversResult True result model
+        IncomingEvent raw ->
+            case Ports.decodeTenantEvent raw of
+                Just evt ->
+                    let
+                        notifyCmd =
+                            if model.notificationPermission == "granted" then
+                                Ports.showBrowserNotification (notificationForEvent evt)
 
-        ResolveHandover id ->
-            ( { model | resolvingHandoverId = Just id, notice = Nothing }
-            , Api.resolveHandover id (ResolvedHandover id)
+                            else
+                                Cmd.none
+
+                        refreshConversationsCmd =
+                            Api.getConversations
+                                { limit = conversationsPageSize
+                                , offset = max 0 model.conversationsPage * conversationsPageSize
+                                , includeExpired = model.includeExpired
+                                }
+                                RefreshedConversations
+
+                        refreshBotsCmd =
+                            if model.tab == Bots || evt.kind == "handover" then
+                                Api.getWhatsApp RefreshedChannels
+
+                            else
+                                Cmd.none
+                    in
+                    ( model
+                    , Cmd.batch [ notifyCmd, refreshConversationsCmd, refreshBotsCmd ]
+                    )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        ToggleIncludeExpired checkedVal ->
+            let
+                nextModel =
+                    { model
+                        | includeExpired = checkedVal
+                        , conversationsPage = 0
+                    }
+            in
+            ( nextModel, fetchConversationsCmd 0 checkedVal )
+
+        SetConversationsPage nextPage ->
+            let
+                clamped =
+                    max 0 nextPage
+            in
+            ( { model | conversationsPage = clamped }
+            , fetchConversationsCmd clamped model.includeExpired
             )
 
-        ResolvedHandover id result ->
+        ResolveConversation id ->
+            ( { model | resolvingConversationId = Just id, notice = Nothing }
+            , Api.resolveConversation id (ResolvedConversation id)
+            )
+
+        ResolvedConversation id result ->
             case result of
                 Success () ->
                     let
-                        nextHandovers =
-                            RemoteData.map (List.filter (\h -> h.id /= id)) model.handovers
+                        nextConversations =
+                            RemoteData.map
+                                (\page ->
+                                    { page
+                                        | conversations = List.filter (\c -> c.id /= id) page.conversations
+                                    }
+                                )
+                                model.conversations
                     in
                     ( { model
-                        | resolvingHandoverId = Nothing
-                        , handovers = nextHandovers
-                        , notice = Just ( "success", "Handover marked as resolved." )
+                        | resolvingConversationId = Nothing
+                        , conversations = nextConversations
+                        , notice = Just ( "success", "Conversation updated." )
                       }
                     , Cmd.batch
-                        [ Api.getHandovers GotHandovers
+                        [ fetchConversationsCmd model.conversationsPage model.includeExpired
                         , Api.getWhatsApp RefreshedChannels
                         ]
                     )
 
                 Failure err ->
                     ( { model
-                        | resolvingHandoverId = Nothing
+                        | resolvingConversationId = Nothing
                         , notice = Just ( "error", Api.errorMessage err )
                       }
                     , Cmd.none
                     )
 
                 _ ->
-                    ( { model | resolvingHandoverId = Nothing }, Cmd.none )
+                    ( { model | resolvingConversationId = Nothing }, Cmd.none )
 
         RequestNotificationPermission ->
             ( model, Ports.requestNotificationPermission () )
 
         NotificationPermissionChanged permission ->
             ( { model | notificationPermission = permission }, Cmd.none )
+
+        SendTestNotification ->
+            let
+                nextCount =
+                    model.testNotificationCounter + 1
+            in
+            ( { model | testNotificationCounter = nextCount }
+            , Ports.showBrowserNotification
+                { title = "Test notification"
+                , body = "Browser notifications are active for your WhatsApp conversations."
+                , tag = "replybots-test-" ++ String.fromInt nextCount
+                , url = Route.toPath Route.DashboardConversations
+                }
+            )
 
         StartMetaSignup signup ->
             ( { model | connectingMeta = True, notice = Nothing }
@@ -882,44 +976,15 @@ update msg model =
                     ( model, Cmd.none )
 
 
-handleHandoversResult : Bool -> Api.Data (List Api.Handover) -> Model -> ( Model, Cmd Msg )
-handleHandoversResult silent result model =
+handleConversationsResult : Bool -> Api.Data Api.ConversationsPage -> Model -> ( Model, Cmd Msg )
+handleConversationsResult silent result model =
     case result of
-        Success list ->
-            let
-                incomingIds =
-                    List.map .id list |> Set.fromList
-
-                newHandovers =
-                    if model.handoversInitialized then
-                        List.filter (\h -> not (Set.member h.id model.seenHandoverIds)) list
-
-                    else
-                        []
-
-                notifyCmd =
-                    if model.notificationPermission == "granted" && not (List.isEmpty newHandovers) then
-                        newHandovers
-                            |> List.map
-                                (\h ->
-                                    Ports.showBrowserNotification
-                                        { title = "Customer needs a human"
-                                        , body = handoverNotificationBody h
-                                        , tag = "handover-" ++ h.id
-                                        , url = Route.toPath Route.DashboardHandovers
-                                        }
-                                )
-                            |> Cmd.batch
-
-                    else
-                        Cmd.none
-            in
+        Success page ->
             ( { model
-                | handovers = Success list
-                , handoversInitialized = True
-                , seenHandoverIds = Set.union model.seenHandoverIds incomingIds
+                | conversations = Success page
+                , pendingHandoversCount = page.pendingHandovers
               }
-            , notifyCmd
+            , Cmd.none
             )
 
         _ ->
@@ -927,27 +992,58 @@ handleHandoversResult silent result model =
                 ( model, Cmd.none )
 
             else
-                ( { model | handovers = result }, Cmd.none )
+                ( { model | conversations = result }, Cmd.none )
 
 
-handoverNotificationBody : Api.Handover -> String
-handoverNotificationBody h =
+notificationForEvent : Ports.TenantEvent -> { title : String, body : String, tag : String, url : String }
+notificationForEvent evt =
     let
-        who =
-            customerLabel h
-
-        onBot =
-            if String.isEmpty h.displayPhoneNumber then
-                h.accountName
+        customer =
+            if String.isEmpty (String.trim evt.customer) then
+                "Customer"
 
             else
-                h.displayPhoneNumber
-    in
-    if String.isEmpty onBot then
-        who
+                String.trim evt.customer
 
-    else
-        who ++ " on " ++ onBot
+        bot =
+            String.trim evt.bot
+
+        target =
+            if String.isEmpty bot then
+                customer
+
+            else
+                customer ++ " on " ++ bot
+
+        convUrl =
+            Route.toPath Route.DashboardConversations
+    in
+    case evt.kind of
+        "handover" ->
+            { title = "Handover requested"
+            , body = target ++ " needs a human"
+            , tag = "conv-handover-" ++ evt.conversationId ++ "-" ++ evt.at
+            , url = convUrl
+            }
+
+        "new_conversation" ->
+            { title = "New conversation"
+            , body = target
+            , tag = "conv-new-" ++ evt.conversationId ++ "-" ++ evt.at
+            , url = convUrl
+            }
+
+        _ ->
+            { title = "New reply"
+            , body =
+                if String.isEmpty bot then
+                    customer ++ " replied"
+
+                else
+                    customer ++ " replied on " ++ bot
+            , tag = "conv-reply-" ++ evt.conversationId ++ "-" ++ evt.at
+            , url = convUrl
+            }
 
 
 subscriptions : Sub Msg
@@ -956,7 +1052,7 @@ subscriptions =
         [ Ports.paymentOutcome PaymentCame
         , Ports.metaSignupOutcome MetaSignupCame
         , Ports.notificationPermissionChanged NotificationPermissionChanged
-        , Time.every 20000 (\_ -> PollHandovers)
+        , Ports.incomingEvent IncomingEvent
         ]
 
 
@@ -980,8 +1076,8 @@ view session model =
             Bots ->
                 botsTab model
 
-            Handovers ->
-                handoversTab model
+            Conversations ->
+                conversationsTab model
 
             Billing ->
                 billingTab session model
@@ -993,12 +1089,7 @@ view session model =
 
 pendingHandoverCount : Model -> Int
 pendingHandoverCount model =
-    case model.handovers of
-        Success list ->
-            List.length list
-
-        _ ->
-            0
+    model.pendingHandoversCount
 
 
 safetyNotice : Api.Session -> Html Msg
@@ -1031,12 +1122,12 @@ greeting session =
 tabs : Int -> Tab -> Html Msg
 tabs handoverCount current =
     let
-        handoversLabel =
+        conversationsLabel =
             if handoverCount > 0 then
-                "Handovers (" ++ String.fromInt handoverCount ++ ")"
+                "Conversations (" ++ String.fromInt handoverCount ++ ")"
 
             else
-                "Handovers"
+                "Conversations"
     in
     ul [ class "tabs" ]
         (List.map
@@ -1050,7 +1141,7 @@ tabs handoverCount current =
                     ]
             )
             [ ( Bots, Route.Dashboard, "Bots" )
-            , ( Handovers, Route.DashboardHandovers, handoversLabel )
+            , ( Conversations, Route.DashboardConversations, conversationsLabel )
             , ( Billing, Route.DashboardBilling, "Credits" )
             , ( Settings, Route.DashboardSettings, "Settings" )
             ]
@@ -1421,7 +1512,7 @@ accountStatsRow stats =
             ]
         , if stats.pendingHandovers > 0 then
             a
-                [ Route.href Route.DashboardHandovers
+                [ Route.href Route.DashboardConversations
                 , class "bot-stat bot-stat-alert"
                 ]
                 [ span [ class "bot-stat-value" ] [ text (String.fromInt stats.pendingHandovers) ]
@@ -1437,74 +1528,205 @@ accountStatsRow stats =
 
 
 
--- HANDOVERS TAB
+-- CONVERSATIONS TAB
 
 
-handoversTab : Model -> Html Msg
-handoversTab model =
-    section [ class "handovers-section" ]
-        [ notificationControlsBar model.notificationPermission
-        , Ui.remote model.handovers (handoversList model)
+conversationsTab : Model -> Html Msg
+conversationsTab model =
+    section [ class "handovers-section conversations-section" ]
+        [ conversationsToolbar model
+        , Ui.remote model.conversations (conversationsList model)
         ]
 
 
-notificationControlsBar : String -> Html Msg
-notificationControlsBar permission =
+conversationsToolbar : Model -> Html Msg
+conversationsToolbar model =
+    div [ class "handovers-notify-bar conversations-toolbar" ]
+        [ div [ class "conversations-notify-controls" ]
+            [ notificationControls model.notificationPermission ]
+        , label [ class "conversations-expired-toggle" ]
+            [ input
+                [ type_ "checkbox"
+                , checked model.includeExpired
+                , onCheck ToggleIncludeExpired
+                ]
+                []
+            , span [] [ text "Show expired" ]
+            ]
+        ]
+
+
+notificationControls : String -> Html Msg
+notificationControls permission =
     case permission of
         "default" ->
-            div [ class "handovers-notify-bar" ]
-                [ span [ class "muted" ] [ text "Get notified in your browser when a customer needs a human." ]
+            div [ class "conversations-notify-row" ]
+                [ span [ class "muted" ] [ text "Get notified in your browser for new conversations, replies, and handovers." ]
                 , Html.button
                     [ class "btn btn-secondary"
-                    , Html.Attributes.type_ "button"
+                    , type_ "button"
                     , onClick RequestNotificationPermission
                     ]
                     [ text "Enable browser notifications" ]
                 ]
 
         "granted" ->
-            div [ class "handovers-notify-bar" ]
+            div [ class "conversations-notify-row" ]
                 [ span [ class "pill pill-ok" ] [ text "Browser notifications on" ]
+                , Html.button
+                    [ class "btn btn-secondary btn-sm"
+                    , type_ "button"
+                    , onClick SendTestNotification
+                    ]
+                    [ text "Test notification" ]
                 ]
 
         "denied" ->
-            div [ class "handovers-notify-bar" ]
-                [ span [ class "muted" ] [ text "Browser notifications blocked in browser settings" ]
-                ]
+            span [ class "muted" ] [ text "Browser notifications blocked in browser settings" ]
 
         _ ->
             text ""
 
 
-handoversList : Model -> List Api.Handover -> Html Msg
-handoversList model handovers =
-    if List.isEmpty handovers then
+type alias AccountGroup =
+    { accountId : String
+    , accountName : String
+    , displayPhoneNumber : String
+    , items : List Api.Conversation
+    }
+
+
+groupByAccount : List Api.Conversation -> List AccountGroup
+groupByAccount conversations =
+    let
+        step conv acc =
+            case acc of
+                [] ->
+                    [ { accountId = conv.accountId
+                      , accountName = conv.accountName
+                      , displayPhoneNumber = conv.displayPhoneNumber
+                      , items = [ conv ]
+                      }
+                    ]
+
+                _ ->
+                    if List.any (\g -> g.accountId == conv.accountId) acc then
+                        List.map
+                            (\g ->
+                                if g.accountId == conv.accountId then
+                                    { g | items = g.items ++ [ conv ] }
+
+                                else
+                                    g
+                            )
+                            acc
+
+                    else
+                        acc
+                            ++ [ { accountId = conv.accountId
+                                 , accountName = conv.accountName
+                                 , displayPhoneNumber = conv.displayPhoneNumber
+                                 , items = [ conv ]
+                                 }
+                               ]
+    in
+    List.foldl step [] conversations
+
+
+conversationsList : Model -> Api.ConversationsPage -> Html Msg
+conversationsList model page =
+    if List.isEmpty page.conversations then
         Ui.colorCard "color-bar-green"
-            [ h2 [] [ text "No pending handovers" ]
+            [ h2 [] [ text "No conversations yet" ]
             , p [ class "muted" ]
-                [ text "When a customer asks for a human or a draft needs your review, it will show up here so you can jump in on WhatsApp." ]
+                [ text "Active WhatsApp conversations, handovers, and ignored chats will appear here grouped by number." ]
             ]
 
     else
-        div [ class "handovers-list" ]
-            (List.map (handoverCard model) handovers)
+        let
+            groups =
+                groupByAccount page.conversations
+        in
+        div [ class "conversations-groups" ]
+            (List.map (conversationGroup model) groups
+                ++ [ paginationControls model page ]
+            )
 
 
-handoverCard : Model -> Api.Handover -> Html Msg
-handoverCard model handover =
+conversationGroup : Model -> AccountGroup -> Html Msg
+conversationGroup model group =
+    let
+        headingName =
+            if String.isEmpty (String.trim group.accountName) then
+                if String.isEmpty (String.trim group.displayPhoneNumber) then
+                    "WhatsApp number"
+
+                else
+                    group.displayPhoneNumber
+
+            else
+                group.accountName
+
+        showPhone =
+            not (String.isEmpty (String.trim group.displayPhoneNumber))
+                && group.displayPhoneNumber
+                /= headingName
+    in
+    div [ class "conversation-group" ]
+        [ div [ class "conversation-group-head" ]
+            [ h2 [ class "conversation-group-title" ] [ text headingName ]
+            , if showPhone then
+                span [ class "connected-phone" ] [ text group.displayPhoneNumber ]
+
+              else
+                text ""
+            ]
+        , div [ class "handovers-list" ]
+            (List.map (conversationCard model) group.items)
+        ]
+
+
+conversationCard : Model -> Api.Conversation -> Html Msg
+conversationCard model conv =
     let
         resolving =
-            model.resolvingHandoverId == Just handover.id
+            model.resolvingConversationId == Just conv.id
 
         waHref =
-            handover.customerPhone
+            conv.customerPhone
                 |> Maybe.andThen waMeUrl
+
+        barClass =
+            case conv.status of
+                Just "handover" ->
+                    "color-bar-amber"
+
+                Just "active" ->
+                    "color-bar-green"
+
+                Just "ignored_safety" ->
+                    "color-bar-red"
+
+                _ ->
+                    "color-bar-muted"
+
+        activityTimestamp =
+            case conv.signaledAt of
+                Just ts ->
+                    if not (String.isEmpty ts) && conv.status == Just "handover" then
+                        ts
+
+                    else
+                        conv.lastInboundAt
+
+                Nothing ->
+                    conv.lastInboundAt
     in
-    Ui.colorCard "color-bar-amber"
+    Ui.colorCard barClass
         [ div [ class "handover-head" ]
             [ div [ class "handover-customer" ]
-                [ h2 [] [ text (customerLabel handover) ]
-                , case ( handover.customerName, handover.customerPhone ) of
+                [ h3 [] [ text (customerLabel conv) ]
+                , case ( conv.customerName, conv.customerPhone ) of
                     ( Just _, Just phone ) ->
                         if not (String.isEmpty (String.trim phone)) then
                             span [ class "connected-phone" ] [ text phone ]
@@ -1515,31 +1737,36 @@ handoverCard model handover =
                     _ ->
                         text ""
                 ]
-            , span [ class "pill pill-warn" ] [ text (formatReason handover.reason) ]
+            , statusBadge conv.status
             ]
         , div [ class "handover-meta" ]
-            [ span []
-                [ text
-                    (if String.isEmpty handover.accountName then
-                        handover.displayPhoneNumber
-
-                     else if String.isEmpty handover.displayPhoneNumber then
-                        handover.accountName
-
-                     else
-                        handover.accountName ++ " · " ++ handover.displayPhoneNumber
-                    )
-                ]
-            , if String.isEmpty handover.signaledAt then
+            [ if String.isEmpty activityTimestamp then
                 text ""
 
               else
-                span [ class "muted" ] [ text (formatTimestamp handover.signaledAt) ]
-            , if handover.holdingRepliesSent > 0 then
+                span [ class "muted" ] [ text (formatTimestamp activityTimestamp) ]
+            , case conv.status of
+                Just "handover" ->
+                    span [ class "muted" ] [ text (formatReason conv.reason) ]
+
+                Just "ignored" ->
+                    span [ class "muted" ] [ text "User-initiated" ]
+
+                Just "ignored_safety" ->
+                    span [ class "muted" ] [ text "Safety violation" ]
+
+                _ ->
+                    case conv.reason of
+                        Just _ ->
+                            span [ class "muted" ] [ text (formatReason conv.reason) ]
+
+                        Nothing ->
+                            text ""
+            , if conv.holdingRepliesSent > 0 then
                 span [ class "muted" ]
                     [ text
-                        (String.fromInt handover.holdingRepliesSent
-                            ++ (if handover.holdingRepliesSent == 1 then
+                        (String.fromInt conv.holdingRepliesSent
+                            ++ (if conv.holdingRepliesSent == 1 then
                                     " holding reply sent"
 
                                 else
@@ -1564,33 +1791,123 @@ handoverCard model handover =
 
                 Nothing ->
                     text ""
-            , Ui.button
-                { label =
-                    if resolving then
-                        "Resolving…"
+            , case conv.status of
+                Just "handover" ->
+                    Ui.button
+                        { label =
+                            if resolving then
+                                "Resolving…"
 
-                    else
-                        "Mark resolved"
-                , onClick = ResolveHandover handover.id
-                , primary = False
-                , busy = resolving
-                }
+                            else
+                                "Mark resolved"
+                        , onClick = ResolveConversation conv.id
+                        , primary = False
+                        , busy = resolving
+                        }
+
+                Just "ignored" ->
+                    Ui.button
+                        { label =
+                            if resolving then
+                                "Resetting…"
+
+                            else
+                                "Reset chat"
+                        , onClick = ResolveConversation conv.id
+                        , primary = False
+                        , busy = resolving
+                        }
+
+                Just "ignored_safety" ->
+                    Ui.button
+                        { label =
+                            if resolving then
+                                "Resetting…"
+
+                            else
+                                "Reset chat"
+                        , onClick = ResolveConversation conv.id
+                        , primary = False
+                        , busy = resolving
+                        }
+
+                _ ->
+                    text ""
             ]
         ]
 
 
-customerLabel : Api.Handover -> String
-customerLabel handover =
-    case handover.customerName of
+statusBadge : Maybe String -> Html msg
+statusBadge maybeStatus =
+    case maybeStatus of
+        Just "handover" ->
+            span [ class "pill pill-warn" ] [ text "Handover" ]
+
+        Just "active" ->
+            span [ class "pill pill-ok" ] [ text "Active" ]
+
+        Just "ignored" ->
+            span [ class "pill pill-muted", Html.Attributes.title "User-initiated" ] [ text "Ignored" ]
+
+        Just "ignored_safety" ->
+            span [ class "pill pill-danger", Html.Attributes.title "Safety violation" ] [ text "Ignored (safety)" ]
+
+        _ ->
+            text ""
+
+
+paginationControls : Model -> Api.ConversationsPage -> Html Msg
+paginationControls model page =
+    if page.total <= page.limit then
+        text ""
+
+    else
+        let
+            count =
+                List.length page.conversations
+
+            fromIdx =
+                if count == 0 then
+                    0
+
+                else
+                    page.offset + 1
+
+            toIdx =
+                page.offset + count
+        in
+        div [ class "conversations-pagination" ]
+            [ Html.button
+                [ class "btn btn-secondary"
+                , type_ "button"
+                , Html.Attributes.disabled (page.offset <= 0)
+                , onClick (SetConversationsPage (model.conversationsPage - 1))
+                ]
+                [ text "Previous" ]
+            , span [ class "muted conversations-pagination-info" ]
+                [ text ("Showing " ++ String.fromInt fromIdx ++ "–" ++ String.fromInt toIdx ++ " of " ++ String.fromInt page.total) ]
+            , Html.button
+                [ class "btn btn-secondary"
+                , type_ "button"
+                , Html.Attributes.disabled (not page.hasMore)
+                , onClick (SetConversationsPage (model.conversationsPage + 1))
+                ]
+                [ text "Next" ]
+            ]
+
+
+customerLabel : Api.Conversation -> String
+customerLabel conv =
+    case conv.customerName of
         Just name ->
             if not (String.isEmpty (String.trim name)) then
                 String.trim name
 
             else
-                Maybe.withDefault "Unknown customer" handover.customerPhone
+                Maybe.withDefault "Unknown customer" conv.customerPhone
 
         Nothing ->
-            case handover.customerPhone of
+            case conv.customerPhone of
                 Just phone ->
                     if not (String.isEmpty (String.trim phone)) then
                         String.trim phone

@@ -148,6 +148,7 @@ mod tests {
                 },
                 contacts,
                 messages,
+                message_echoes: Vec::new(),
             },
         }
     }

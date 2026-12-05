@@ -16,7 +16,9 @@ import { test, expect, devLogin } from './_helpers/fixtures';
 const PROTECTED_GETS = [
   '/api/session',
   '/api/wizard',
+  '/api/events',
   '/api/whatsapp',
+  '/api/whatsapp/conversations',
   '/api/whatsapp/handovers',
   '/api/billing',
   '/api/settings',
@@ -146,6 +148,7 @@ test.describe('request header', () => {
     ['POST', '/api/wizard/complete'],
     ['PUT', '/api/whatsapp/wa-1'],
     ['DELETE', '/api/whatsapp/wa-1'],
+    ['POST', '/api/whatsapp/conversations/conv-1/resolve'],
     ['POST', '/api/whatsapp/handovers/conv-1/resolve'],
     ['POST', '/api/billing/checkout'],
     ['DELETE', '/api/session'],
@@ -542,5 +545,47 @@ test.describe('webhooks and cut routes', () => {
     });
     expect(resolveResp.status()).toBe(200);
     expect(await resolveResp.json()).toEqual({ ok: true });
+  });
+
+  test('authenticated conversations list and resolve endpoints return expected JSON shape', async ({
+    request,
+  }) => {
+    await devLogin(request, `api-conversations-${Date.now()}@local.test`);
+
+    const listResp = await request.get(
+      '/api/whatsapp/conversations?limit=15&offset=0&include_expired=false',
+    );
+    expect(listResp.status()).toBe(200);
+    const listBody = await listResp.json();
+    expect(listBody).toEqual({
+      conversations: [],
+      total: 0,
+      limit: 15,
+      offset: 0,
+      has_more: false,
+      pending_handovers: 0,
+    });
+
+    const expiredResp = await request.get(
+      '/api/whatsapp/conversations?limit=250&offset=5&include_expired=true',
+    );
+    expect(expiredResp.status()).toBe(200);
+    const expiredBody = await expiredResp.json();
+    expect(expiredBody.limit).toBe(100);
+    expect(expiredBody.offset).toBe(5);
+    expect(expiredBody.conversations).toEqual([]);
+
+    const resolveResp = await request.post(
+      '/api/whatsapp/conversations/nonexistent-conv/resolve',
+      {
+        data: {},
+        headers: { 'X-Replybots-Request': '1' },
+      },
+    );
+    expect(resolveResp.status()).toBe(200);
+    expect(await resolveResp.json()).toEqual({ ok: true });
+
+    const nonWsResp = await request.get('/api/events');
+    expect(nonWsResp.status()).toBe(426);
   });
 });

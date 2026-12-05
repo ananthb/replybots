@@ -366,9 +366,9 @@ test.describe('authenticated wizard and dashboard', () => {
     await expect(app(page).getByRole('heading', { name: 'WhatsApp Business' })).toBeVisible();
     await expect(app(page).getByRole('button', { name: 'Connect WhatsApp number' })).toBeVisible();
 
-    // Handovers tab (empty state)
-    await app(page).locator('.tabs a', { hasText: 'Handovers' }).click();
-    await expect(app(page).getByRole('heading', { name: 'No pending handovers' })).toBeVisible();
+    // Conversations tab (empty state)
+    await app(page).locator('.tabs a', { hasText: 'Conversations' }).click();
+    await expect(app(page).getByRole('heading', { name: 'No conversations yet' })).toBeVisible();
 
     // Credits tab
     await app(page).locator('.tabs a', { hasText: 'Credits' }).click();
@@ -506,20 +506,24 @@ test.describe('authenticated wizard and dashboard', () => {
     expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
   });
 
-  test('dashboard shows per-number stats, deep-linkable edit bot URL, and handovers tab with resolve', async ({
+  test('dashboard shows per-number stats, deep-linkable edit bot URL, and conversations tab with grouping, badges, pagination, and resolve', async ({
     page,
     consoleErrors,
   }) => {
-    await devLogin(page.request, `dash-handovers-${Date.now()}@local.test`);
+    await devLogin(page.request, `dash-conversations-${Date.now()}@local.test`);
 
     await page.addInitScript(() => {
+      const fired: Array<{ title: string; body: string; tag: string }> = [];
+      (window as unknown as { __firedNotifications: typeof fired }).__firedNotifications = fired;
       class FakeNotification {
         static permission = 'default';
         static requestPermission() {
           FakeNotification.permission = 'granted';
           return Promise.resolve('granted');
         }
-        constructor() {}
+        constructor(title: string, opts?: { body?: string; tag?: string }) {
+          fired.push({ title, body: opts?.body || '', tag: opts?.tag || '' });
+        }
         close() {}
       }
       Object.defineProperty(window, 'Notification', {
@@ -563,7 +567,7 @@ test.describe('authenticated wizard and dashboard', () => {
       },
     ];
 
-    let handovers = [
+    let allConversations: Array<Record<string, unknown>> = [
       {
         id: 'conv-handover-1',
         account_id: 'wa-bakery',
@@ -571,11 +575,88 @@ test.describe('authenticated wizard and dashboard', () => {
         display_phone_number: '+91 98200 12345',
         customer_phone: '+91 98200 99999',
         customer_name: 'Asha',
+        status: 'handover',
+        last_inbound_at: '2026-12-04T15:30:00Z',
         signaled_at: '2026-12-04T15:30:00Z',
         holding_replies_sent: 1,
         reason: 'money_word',
+        expired: false,
+      },
+      {
+        id: 'conv-ignored-1',
+        account_id: 'wa-bakery',
+        account_name: 'Nutmeg Bakery',
+        display_phone_number: '+91 98200 12345',
+        customer_phone: '+91 98200 88888',
+        customer_name: 'Rohan',
+        status: 'ignored',
+        last_inbound_at: '2026-12-04T15:20:00Z',
+        signaled_at: null,
+        holding_replies_sent: 0,
+        reason: null,
+        expired: false,
+      },
+      {
+        id: 'conv-safety-1',
+        account_id: 'wa-clinic',
+        account_name: 'Lotus Clinic',
+        display_phone_number: '+91 98200 54321',
+        customer_phone: '+91 98200 77777',
+        customer_name: 'Meera',
+        status: 'ignored_safety',
+        last_inbound_at: '2026-12-04T15:10:00Z',
+        signaled_at: null,
+        holding_replies_sent: 0,
+        reason: null,
+        expired: false,
+      },
+      {
+        id: 'conv-active-1',
+        account_id: 'wa-clinic',
+        account_name: 'Lotus Clinic',
+        display_phone_number: '+91 98200 54321',
+        customer_phone: '+91 98200 66666',
+        customer_name: 'Vikram',
+        status: 'active',
+        last_inbound_at: '2026-12-04T15:00:00Z',
+        signaled_at: null,
+        holding_replies_sent: 0,
+        reason: null,
+        expired: false,
+      },
+      {
+        id: 'conv-expired-1',
+        account_id: 'wa-clinic',
+        account_name: 'Lotus Clinic',
+        display_phone_number: '+91 98200 54321',
+        customer_phone: '+91 98200 55555',
+        customer_name: 'Old Customer',
+        status: null,
+        last_inbound_at: '2026-12-01T10:00:00Z',
+        signaled_at: null,
+        holding_replies_sent: 0,
+        reason: null,
+        expired: true,
       },
     ];
+
+    // Add 18 extra active conversations so pagination (> 20 items) is exercised.
+    for (let i = 1; i <= 18; i++) {
+      allConversations.push({
+        id: `conv-page-${i}`,
+        account_id: 'wa-clinic',
+        account_name: 'Lotus Clinic',
+        display_phone_number: '+91 98200 54321',
+        customer_phone: `+91 98200 100${String(i).padStart(2, '0')}`,
+        customer_name: `Customer ${i}`,
+        status: 'active',
+        last_inbound_at: `2026-12-04T14:${String(60 - i).padStart(2, '0')}:00Z`,
+        signaled_at: null,
+        holding_replies_sent: 0,
+        reason: null,
+        expired: false,
+      });
+    }
 
     await page.route('**/api/whatsapp', async (route) => {
       await route.fulfill({
@@ -609,35 +690,54 @@ test.describe('authenticated wizard and dashboard', () => {
       }
       await route.fallback();
     });
-    await page.route('**/api/whatsapp/handovers', async (route) => {
+    await page.route('**/api/whatsapp/conversations**', async (route) => {
+      const url = new URL(route.request().url());
+      if (route.request().method() === 'POST' && url.pathname.endsWith('/resolve')) {
+        const parts = url.pathname.split('/');
+        const targetId = parts[parts.length - 2];
+        allConversations = allConversations.filter((c) => c.id !== targetId);
+        if (targetId === 'conv-handover-1') {
+          accounts = accounts.map((a) => ({
+            ...a,
+            stats: { ...a.stats, pending_handovers: 0 },
+          }));
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true }),
+        });
+        return;
+      }
+      const limit = Number(url.searchParams.get('limit') || '20');
+      const offset = Number(url.searchParams.get('offset') || '0');
+      const includeExpired = url.searchParams.get('include_expired') === 'true';
+      const filtered = allConversations.filter((c) => includeExpired || c.status !== null);
+      const pendingHandovers = filtered.filter((c) => c.status === 'handover').length;
+      const items = filtered.slice(offset, offset + limit);
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ handovers }),
-      });
-    });
-    await page.route('**/api/whatsapp/handovers/conv-handover-1/resolve', async (route) => {
-      handovers = [];
-      accounts = accounts.map((a) => ({
-        ...a,
-        stats: { ...a.stats, pending_handovers: 0 },
-      }));
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ ok: true }),
+        body: JSON.stringify({
+          conversations: items,
+          total: filtered.length,
+          limit,
+          offset,
+          has_more: offset + items.length < filtered.length,
+          pending_handovers: pendingHandovers,
+        }),
       });
     });
 
-    // 1. Bots tab renders per-number stats and Handovers badge count
+    // 1. Bots tab renders per-number stats and Conversations badge count
     await page.goto('/dashboard');
-    await expect(app(page).locator('.tabs a', { hasText: 'Handovers (1)' })).toBeVisible();
+    await expect(app(page).locator('.tabs a', { hasText: 'Conversations (1)' })).toBeVisible();
     const botCard = app(page).locator('.card', { hasText: 'Nutmeg Bakery' });
     await expect(botCard.locator('.bot-stat', { hasText: 'Active sessions' })).toContainText('3');
     await expect(botCard.locator('.bot-stat', { hasText: 'Credits used' })).toContainText('42');
     const pendingStat = botCard.locator('a.bot-stat-alert', { hasText: 'Pending handovers' });
     await expect(pendingStat).toContainText('1');
-    await expect(pendingStat).toHaveAttribute('href', '/dashboard/handovers');
+    await expect(pendingStat).toHaveAttribute('href', '/dashboard/conversations');
 
     // 2. Clicking Edit bot navigates to /dashboard/bots/wa-bakery/edit
     await botCard.getByRole('link', { name: 'Edit bot' }).click();
@@ -664,23 +764,111 @@ test.describe('authenticated wizard and dashboard', () => {
     await app(page).getByRole('link', { name: 'Back to bots' }).click();
     await expect(page).toHaveURL(/\/dashboard$/);
 
-    // 5. Handovers tab: browser notifications bar, handover card, Open in WhatsApp, Mark resolved
-    await app(page).locator('.tabs a', { hasText: 'Handovers (1)' }).click();
-    await expect(page).toHaveURL(/\/dashboard\/handovers$/);
+    // 5. Conversations tab: notifications bar + Test notification, grouping by number, badges, pagination, Show expired, resolve/reset
+    await app(page).locator('.tabs a', { hasText: 'Conversations (1)' }).click();
+    await expect(page).toHaveURL(/\/dashboard\/conversations$/);
     await expect(app(page).getByRole('button', { name: 'Enable browser notifications' })).toBeVisible();
     await app(page).getByRole('button', { name: 'Enable browser notifications' }).click();
     await expect(app(page).getByText('Browser notifications on')).toBeVisible();
+    await app(page).getByRole('button', { name: 'Test notification' }).click();
+    const firedCount = await page.evaluate(
+      () => (window as unknown as { __firedNotifications: unknown[] }).__firedNotifications.length,
+    );
+    expect(firedCount).toBe(1);
 
+    // Grouped by WhatsApp number
+    await expect(app(page).locator('.conversation-group-title', { hasText: 'Nutmeg Bakery' })).toBeVisible();
+    await expect(app(page).locator('.conversation-group-title', { hasText: 'Lotus Clinic' })).toBeVisible();
+
+    // Status badges
     const handoverCard = app(page).locator('.card', { hasText: 'Asha' });
     await expect(handoverCard).toContainText('+91 98200 99999');
-    await expect(handoverCard).toContainText('Nutmeg Bakery · +91 98200 12345');
+    await expect(handoverCard.locator('.pill')).toHaveText('Handover');
     await expect(handoverCard).toContainText('Pricing / money');
     const waLink = handoverCard.getByRole('link', { name: 'Open in WhatsApp' });
     await expect(waLink).toHaveAttribute('href', 'https://wa.me/919820099999');
 
+    const ignoredCard = app(page).locator('.card', { hasText: 'Rohan' });
+    await expect(ignoredCard.locator('.pill')).toHaveText('Ignored');
+    await expect(ignoredCard).toContainText('User-initiated');
+
+    const safetyCard = app(page).locator('.card', { hasText: 'Meera' });
+    await expect(safetyCard.locator('.pill')).toHaveText('Ignored (safety)');
+    await expect(safetyCard).toContainText('Safety violation');
+
+    const activeCard = app(page).locator('.card', { hasText: 'Vikram' });
+    await expect(activeCard.locator('.pill')).toHaveText('Active');
+
+    // Expired conversation is hidden by default
+    await expect(app(page).locator('.card', { hasText: 'Old Customer' })).toHaveCount(0);
+
+    // Pagination controls (22 active conversations -> Showing 1–20 of 22)
+    await expect(app(page).locator('.conversations-pagination-info')).toHaveText('Showing 1–20 of 22');
+    await app(page).getByRole('button', { name: 'Next' }).click();
+    await expect(app(page).locator('.conversations-pagination-info')).toHaveText('Showing 21–22 of 22');
+    await app(page).getByRole('button', { name: 'Previous' }).click();
+    await expect(app(page).locator('.conversations-pagination-info')).toHaveText('Showing 1–20 of 22');
+
+    // Show expired checkbox reveals unlabeled expired conversation (no badge)
+    await app(page).getByLabel('Show expired').check();
+    await app(page).getByRole('button', { name: 'Next' }).click();
+    const expiredCard = app(page).locator('.card', { hasText: 'Old Customer' });
+    await expect(expiredCard).toBeVisible();
+    await expect(expiredCard.locator('.pill')).toHaveCount(0);
+    await app(page).getByLabel('Show expired').uncheck();
+
+    // Mark resolved on handover and Reset chat on ignored conversation
     await handoverCard.getByRole('button', { name: 'Mark resolved' }).click();
-    await expect(app(page).getByRole('heading', { name: 'No pending handovers' })).toBeVisible();
-    await expect(app(page).locator('.tabs a', { hasText: /^Handovers$/ })).toBeVisible();
+    await expect(app(page).locator('.card', { hasText: 'Asha' })).toHaveCount(0);
+    await expect(app(page).locator('.tabs a', { hasText: /^Conversations$/ })).toBeVisible();
+
+    await app(page).locator('.card', { hasText: 'Rohan' }).getByRole('button', { name: 'Reset chat' }).click();
+    await expect(app(page).locator('.card', { hasText: 'Rohan' })).toHaveCount(0);
+
+    // 6. Real-time push over /api/events WebSocket (TenantEventsDO broadcast)
+    // fires a browser notification and refreshes Conversations immediately.
+    await page.waitForTimeout(300);
+    allConversations.unshift({
+      id: 'conv-realtime-1',
+      account_id: 'wa-bakery',
+      account_name: 'Nutmeg Bakery',
+      display_phone_number: '+91 98200 12345',
+      customer_phone: '+91 98200 44444',
+      customer_name: 'Kavya',
+      status: 'handover',
+      last_inbound_at: '2026-12-05T12:40:00Z',
+      signaled_at: '2026-12-05T12:40:00Z',
+      holding_replies_sent: 0,
+      reason: 'requested_human',
+      expired: false,
+    });
+    const broadcastResp = await page.request.post('/api/events/test-broadcast', {
+      data: {
+        kind: 'handover',
+        conversation_id: 'conv-realtime-1',
+        account_id: 'wa-bakery',
+        customer: 'Kavya',
+        bot: 'Nutmeg Bakery',
+        at: '2026-12-05T12:40:00Z',
+      },
+      headers: { 'X-Replybots-Request': '1' },
+    });
+    expect(broadcastResp.status()).toBe(200);
+
+    await expect(app(page).locator('.card', { hasText: 'Kavya' })).toBeVisible();
+    await expect(app(page).locator('.tabs a', { hasText: 'Conversations (1)' })).toBeVisible();
+    const firedTitles = await page.evaluate(
+      () =>
+        (window as unknown as { __firedNotifications: Array<{ title: string; body: string }> })
+          .__firedNotifications,
+    );
+    expect(firedTitles.some((n) => n.title === 'Handover requested' && n.body.includes('Kavya'))).toBe(
+      true,
+    );
+
+    // 7. Backwards-compatible /dashboard/handovers route opens Conversations tab
+    await page.goto('/dashboard/handovers');
+    await expect(app(page).locator('.tabs a.is-active', { hasText: 'Conversations' })).toBeVisible();
 
     expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
   });

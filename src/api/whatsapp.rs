@@ -59,6 +59,60 @@ struct HandoverListView {
     handovers: Vec<HandoverView>,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ConversationView {
+    pub id: String,
+    pub account_id: String,
+    pub account_name: String,
+    pub display_phone_number: String,
+    pub customer_phone: Option<String>,
+    pub customer_name: Option<String>,
+    pub status: Option<&'static str>,
+    pub last_inbound_at: String,
+    pub signaled_at: Option<String>,
+    pub holding_replies_sent: u32,
+    pub reason: Option<String>,
+    pub expired: bool,
+}
+
+#[derive(Serialize)]
+struct ConversationListView {
+    conversations: Vec<ConversationView>,
+    total: usize,
+    limit: usize,
+    offset: usize,
+    has_more: bool,
+    pending_handovers: usize,
+}
+
+fn parse_conversations_query(url: &Url) -> (usize, usize, bool) {
+    let mut limit: usize = 20;
+    let mut offset: usize = 0;
+    let mut include_expired = false;
+
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "limit" => {
+                if let Ok(n) = v.trim().parse::<usize>() {
+                    limit = n.clamp(1, 100);
+                }
+            }
+            "offset" => {
+                if let Ok(n) = v.trim().parse::<usize>() {
+                    offset = n;
+                }
+            }
+            "include_expired" => {
+                let s = v.trim().to_ascii_lowercase();
+                include_expired = s == "true" || s == "1";
+            }
+            _ => {}
+        }
+    }
+
+    (limit, offset, include_expired)
+}
+
 #[derive(Serialize)]
 pub struct ReplyView {
     pub enabled: bool,
@@ -192,6 +246,58 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
                 signup: SignupView::resolve(&env, &db, &tenant_id).await?,
                 bot_presets: bot_presets_for(&onboarding.business.name),
             })
+        }
+
+        (Method::Get, ["conversations"]) => {
+            let url = req.url()?;
+            let (limit, offset, include_expired) = parse_conversations_query(&url);
+            let accounts = list_whatsapp_accounts(&db, &tenant_id).await?;
+            let account_map: HashMap<&str, (&str, &str)> = accounts
+                .iter()
+                .map(|a| (a.id.as_str(), (a.name.as_str(), a.phone_number.as_str())))
+                .collect();
+            let page = list_conversations(&db, &tenant_id, include_expired, offset, limit).await?;
+            let conversations = page
+                .items
+                .into_iter()
+                .map(|rec| {
+                    let (account_name, display_phone_number) = account_map
+                        .get(rec.account_id.as_str())
+                        .copied()
+                        .unwrap_or(("", ""));
+                    ConversationView {
+                        id: rec.id,
+                        account_id: rec.account_id,
+                        account_name: account_name.to_string(),
+                        display_phone_number: display_phone_number.to_string(),
+                        customer_phone: rec.customer_phone,
+                        customer_name: rec.customer_name,
+                        status: rec.status,
+                        last_inbound_at: rec.last_inbound_at,
+                        signaled_at: rec.signaled_at,
+                        holding_replies_sent: rec.holding_replies_sent,
+                        reason: rec.reason,
+                        expired: rec.expired,
+                    }
+                })
+                .collect();
+            super::json(&ConversationListView {
+                conversations,
+                total: page.total,
+                limit,
+                offset,
+                has_more: page.has_more,
+                pending_handovers: page.pending_handovers,
+            })
+        }
+
+        (Method::Post, ["conversations", id, "resolve"]) => {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                return super::invalid("Invalid conversation id.");
+            }
+            resolve_handover(&db, &tenant_id, trimmed).await?;
+            super::json(&serde_json::json!({ "ok": true }))
         }
 
         (Method::Get, ["handovers"]) => {
@@ -798,5 +904,57 @@ mod tests {
         assert_eq!(val["active_sessions"], 4);
         assert_eq!(val["credits_used"], 27);
         assert_eq!(val["pending_handovers"], 2);
+    }
+
+    #[test]
+    fn parse_conversations_query_defaults_and_clamps() {
+        let u_default = Url::parse("https://replybots.in/api/whatsapp/conversations").unwrap();
+        assert_eq!(parse_conversations_query(&u_default), (20, 0, false));
+
+        let u_clamped_low = Url::parse(
+            "https://replybots.in/api/whatsapp/conversations?limit=0&offset=15&include_expired=1",
+        )
+        .unwrap();
+        assert_eq!(parse_conversations_query(&u_clamped_low), (1, 15, true));
+
+        let u_clamped_high = Url::parse(
+            "https://replybots.in/api/whatsapp/conversations?limit=500&include_expired=true",
+        )
+        .unwrap();
+        assert_eq!(parse_conversations_query(&u_clamped_high), (100, 0, true));
+
+        let u_false = Url::parse(
+            "https://replybots.in/api/whatsapp/conversations?limit=25&offset=20&include_expired=false",
+        )
+        .unwrap();
+        assert_eq!(parse_conversations_query(&u_false), (25, 20, false));
+    }
+
+    #[test]
+    fn conversation_view_serializes_metadata_only() {
+        let view = ConversationView {
+            id: "conv-456".to_string(),
+            account_id: "wa-1".to_string(),
+            account_name: "Front Desk".to_string(),
+            display_phone_number: "+91 98200 11111".to_string(),
+            customer_phone: Some("+91 98200 99999".to_string()),
+            customer_name: Some("Ravi".to_string()),
+            status: Some("ignored_safety"),
+            last_inbound_at: "2026-12-05T12:00:00Z".to_string(),
+            signaled_at: None,
+            holding_replies_sent: 0,
+            reason: None,
+            expired: false,
+        };
+        let val = serde_json::to_value(&view).unwrap();
+        let obj = val.as_object().unwrap();
+        assert_eq!(obj.len(), 12);
+        assert_eq!(
+            obj.get("status").and_then(|v| v.as_str()),
+            Some("ignored_safety")
+        );
+        assert_eq!(obj.get("expired").and_then(|v| v.as_bool()), Some(false));
+        assert!(!obj.contains_key("messages"));
+        assert!(!obj.contains_key("body"));
     }
 }

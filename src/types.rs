@@ -268,6 +268,17 @@ pub struct WebhookValue {
     pub contacts: Vec<WebhookContact>,
     #[serde(default)]
     pub messages: Vec<WhatsAppMessage>,
+    #[serde(default)]
+    pub message_echoes: Vec<WhatsAppMessageEcho>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WhatsAppMessageEcho {
+    pub from: String,
+    pub to: String,
+    pub id: String,
+    #[allow(dead_code)]
+    pub timestamp: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -410,6 +421,14 @@ impl InboundMessage {
     }
 }
 
+/// Why automated replies are suppressed for a conversation session.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationIgnoreReason {
+    UserInitiated,
+    SafetyViolation,
+}
+
 /// Per-customer conversation session.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Session {
@@ -421,6 +440,12 @@ pub struct Session {
     pub conversation_id: String,
     #[serde(default)]
     pub messages: Vec<ConversationMessage>,
+    #[serde(default)]
+    pub customer_phone: Option<String>,
+    #[serde(default)]
+    pub customer_name: Option<String>,
+    #[serde(default)]
+    pub ignored_reason: Option<ConversationIgnoreReason>,
 }
 
 /// One turn inside a `Session.messages` list.
@@ -874,6 +899,9 @@ mod tests {
                     at: "2026-05-04T12:00:01.000Z".to_string(),
                 },
             ],
+            customer_phone: Some("+919820012345".to_string()),
+            customer_name: Some("Asha".to_string()),
+            ignored_reason: None,
         };
         let s = serde_json::to_string(&session).unwrap();
         let back: Session = serde_json::from_str(&s).unwrap();
@@ -881,6 +909,80 @@ mod tests {
         assert_eq!(back.messages.len(), 2);
         assert_eq!(back.messages[0].role, ConversationRole::User);
         assert_eq!(back.messages[1].role, ConversationRole::Assistant);
+        assert_eq!(back.customer_phone.as_deref(), Some("+919820012345"));
+        assert_eq!(back.customer_name.as_deref(), Some("Asha"));
+        assert_eq!(back.ignored_reason, None);
+    }
+
+    #[test]
+    fn session_deserializes_legacy_json_and_ignore_reasons() {
+        let legacy = r#"{"last_inbound_at":"2026-05-04T12:00:00Z","conversation_id":"conv-old"}"#;
+        let parsed: Session = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.conversation_id, "conv-old");
+        assert_eq!(parsed.customer_phone, None);
+        assert_eq!(parsed.customer_name, None);
+        assert_eq!(parsed.ignored_reason, None);
+
+        let user_init = Session {
+            ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&user_init).unwrap();
+        assert!(encoded.contains("\"user_initiated\""));
+        let back: Session = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            back.ignored_reason,
+            Some(ConversationIgnoreReason::UserInitiated)
+        );
+
+        let safety = Session {
+            ignored_reason: Some(ConversationIgnoreReason::SafetyViolation),
+            ..Default::default()
+        };
+        let encoded_safety = serde_json::to_string(&safety).unwrap();
+        assert!(encoded_safety.contains("\"safety_violation\""));
+        let back_safety: Session = serde_json::from_str(&encoded_safety).unwrap();
+        assert_eq!(
+            back_safety.ignored_reason,
+            Some(ConversationIgnoreReason::SafetyViolation)
+        );
+    }
+
+    #[test]
+    fn test_whatsapp_smb_message_echoes_deserialization() {
+        let json = r#"{
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "id": "waba-123",
+                "changes": [{
+                    "field": "smb_message_echoes",
+                    "value": {
+                        "messaging_product": "whatsapp",
+                        "metadata": {
+                            "display_phone_number": "+919820012345",
+                            "phone_number_id": "phone-123"
+                        },
+                        "message_echoes": [{
+                            "from": "919820012345",
+                            "to": "919820099999",
+                            "id": "wamid.echo1",
+                            "timestamp": "1733400000",
+                            "type": "text",
+                            "text": {"body": "Hi from my phone"}
+                        }]
+                    }
+                }]
+            }]
+        }"#;
+
+        let webhook: WhatsAppWebhook = serde_json::from_str(json).unwrap();
+        assert_eq!(webhook.entry[0].changes[0].field, "smb_message_echoes");
+        let echoes = &webhook.entry[0].changes[0].value.message_echoes;
+        assert_eq!(echoes.len(), 1);
+        assert_eq!(echoes[0].from, "919820012345");
+        assert_eq!(echoes[0].to, "919820099999");
+        assert_eq!(echoes[0].id, "wamid.echo1");
+        assert_eq!(echoes[0].timestamp, "1733400000");
     }
 
     #[test]

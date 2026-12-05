@@ -5,8 +5,10 @@ module Api exposing
     , BillingView
     , Bootstrap
     , BotPreset
+    , Conversation
     , ConversationBounds
     , ConversationSettings
+    , ConversationsPage
     , CreditEntry
     , Data
     , DemoConfig
@@ -36,6 +38,7 @@ module Api exposing
     , get
     , getBilling
     , getBootstrap
+    , getConversations
     , getHandovers
     , getSettings
     , getWhatsApp
@@ -46,6 +49,7 @@ module Api exposing
     , put
     , registerWhatsAppNumber
     , requestWhatsAppCode
+    , resolveConversation
     , resolveHandover
     , saveBasics
     , saveConversation
@@ -686,6 +690,32 @@ type alias Handover =
     }
 
 
+type alias Conversation =
+    { id : String
+    , accountId : String
+    , accountName : String
+    , displayPhoneNumber : String
+    , customerPhone : Maybe String
+    , customerName : Maybe String
+    , status : Maybe String
+    , lastInboundAt : String
+    , signaledAt : Maybe String
+    , holdingRepliesSent : Int
+    , reason : Maybe String
+    , expired : Bool
+    }
+
+
+type alias ConversationsPage =
+    { conversations : List Conversation
+    , total : Int
+    , limit : Int
+    , offset : Int
+    , hasMore : Bool
+    , pendingHandovers : Int
+    }
+
+
 type alias ReplyConfig =
     { enabled : Bool
     , botPrompt : String
@@ -794,6 +824,85 @@ accountStatsDecoder =
         (withDefault 0 (D.field "active_sessions" D.int))
         (withDefault 0 (D.field "credits_used" D.int))
         (withDefault 0 (D.field "pending_handovers" D.int))
+
+
+getConversations :
+    { limit : Int, offset : Int, includeExpired : Bool }
+    -> (Data ConversationsPage -> msg)
+    -> Cmd msg
+getConversations opts =
+    let
+        inc =
+            if opts.includeExpired then
+                "true"
+
+            else
+                "false"
+
+        url =
+            "/api/whatsapp/conversations?limit="
+                ++ String.fromInt opts.limit
+                ++ "&offset="
+                ++ String.fromInt opts.offset
+                ++ "&include_expired="
+                ++ inc
+    in
+    get url conversationsPageDecoder
+
+
+resolveConversation : String -> (Data () -> msg) -> Cmd msg
+resolveConversation id =
+    post ("/api/whatsapp/conversations/" ++ id ++ "/resolve")
+        (E.object [])
+        (D.succeed ())
+
+
+conversationsPageDecoder : Decoder ConversationsPage
+conversationsPageDecoder =
+    D.map6 ConversationsPage
+        (D.field "conversations" (D.list conversationItemDecoder))
+        (withDefault 0 (D.field "total" D.int))
+        (withDefault 20 (D.field "limit" D.int))
+        (withDefault 0 (D.field "offset" D.int))
+        (withDefault False (D.field "has_more" D.bool))
+        (withDefault 0 (D.field "pending_handovers" D.int))
+
+
+conversationItemDecoder : Decoder Conversation
+conversationItemDecoder =
+    D.map8
+        (\id accountId accountName displayPhone customerPhone customerName status lastInboundAt ->
+            \signaledAt holdingRepliesSent reason expired ->
+                { id = id
+                , accountId = accountId
+                , accountName = accountName
+                , displayPhoneNumber = displayPhone
+                , customerPhone = customerPhone
+                , customerName = customerName
+                , status = status
+                , lastInboundAt = lastInboundAt
+                , signaledAt = signaledAt
+                , holdingRepliesSent = holdingRepliesSent
+                , reason = reason
+                , expired = expired
+                }
+        )
+        (D.field "id" D.string)
+        (D.field "account_id" D.string)
+        (withDefault "" (D.field "account_name" D.string))
+        (withDefault "" (D.field "display_phone_number" D.string))
+        (withDefault Nothing (D.field "customer_phone" (D.nullable D.string)))
+        (withDefault Nothing (D.field "customer_name" (D.nullable D.string)))
+        (withDefault Nothing (D.field "status" (D.nullable D.string)))
+        (withDefault "" (D.field "last_inbound_at" D.string))
+        |> D.andThen
+            (\build ->
+                D.map4 build
+                    (withDefault Nothing (D.field "signaled_at" (D.nullable D.string)))
+                    (withDefault 0 (D.field "holding_replies_sent" D.int))
+                    (withDefault Nothing (D.field "reason" (D.nullable D.string)))
+                    (withDefault False (D.field "expired" D.bool))
+            )
 
 
 getHandovers : (Data (List Handover) -> msg) -> Cmd msg

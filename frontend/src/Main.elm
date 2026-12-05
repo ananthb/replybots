@@ -329,7 +329,8 @@ update msg model =
                 , page = LandingPage (Landing.init model.reducedMotion maybeDemo)
               }
             , Cmd.batch
-                [ Api.logout LoggedOut
+                [ Ports.connectEvents False
+                , Api.logout LoggedOut
                 , Nav.pushUrl model.key (Route.toPath Route.Landing)
                 ]
             )
@@ -421,12 +422,47 @@ markOnboarded session =
 signedOut : Model -> ( Model, Cmd Msg )
 signedOut model =
     ( { model | session = Nothing, page = Stateless, route = Route.Login }
-    , Nav.pushUrl model.key (Route.toPath Route.Login)
+    , Cmd.batch
+        [ Ports.connectEvents False
+        , Nav.pushUrl model.key (Route.toPath Route.Login)
+        ]
     )
 
 
 enterRoute : Route -> Model -> ( Model, Cmd Msg )
 enterRoute route model =
+    let
+        wasDashboard =
+            case model.page of
+                DashboardPage _ ->
+                    True
+
+                _ ->
+                    False
+
+        ( nextModel, cmd ) =
+            enterRouteInner route model
+
+        isDashboard =
+            case nextModel.page of
+                DashboardPage _ ->
+                    True
+
+                _ ->
+                    False
+
+        disconnectCmd =
+            if wasDashboard && not isDashboard then
+                Ports.connectEvents False
+
+            else
+                Cmd.none
+    in
+    ( nextModel, Cmd.batch [ cmd, disconnectCmd ] )
+
+
+enterRouteInner : Route -> Model -> ( Model, Cmd Msg )
+enterRouteInner route model =
     let
         settled =
             { model | route = route }
@@ -498,8 +534,8 @@ enterRoute route model =
         Route.DashboardBotEdit botId ->
             dashboardRoute Dashboard.Bots (Just botId) settled
 
-        Route.DashboardHandovers ->
-            dashboardRoute Dashboard.Handovers Nothing settled
+        Route.DashboardConversations ->
+            dashboardRoute Dashboard.Conversations Nothing settled
 
         Route.DashboardBilling ->
             dashboardRoute Dashboard.Billing Nothing settled
@@ -626,8 +662,8 @@ title route =
         Route.NotFound ->
             "Not found — replybots"
 
-        Route.DashboardHandovers ->
-            "Handovers — replybots"
+        Route.DashboardConversations ->
+            "Conversations — replybots"
 
         Route.DashboardBotEdit _ ->
             "Edit bot — replybots"

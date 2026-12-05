@@ -250,6 +250,47 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
     let config = info.config;
     let safe_body: String = msg.body.chars().take(1000).collect();
 
+    let conv_key = msg.conversation_key();
+    let existing_session = get_conversation_session(
+        db,
+        &msg.tenant_id,
+        &msg.channel,
+        &msg.channel_account_id,
+        &conv_key,
+    )
+    .await
+    .unwrap_or(None);
+
+    // If the business owner initiated this chat from their phone (via smb_message_echoes),
+    // keep the session fresh without interrupting with an automated reply.
+    if let Some(ref existing) = existing_session {
+        if existing.ignored_reason == Some(ConversationIgnoreReason::UserInitiated) {
+            let now = crate::helpers::now_iso();
+            let updated = build_user_initiated_followup_session(existing, msg, now, generate_id);
+            let _ = update_message_conversation_id(db, &msg.id, &updated.conversation_id).await;
+            let _ = save_conversation_session(
+                db,
+                &msg.tenant_id,
+                &msg.channel,
+                &msg.channel_account_id,
+                &conv_key,
+                &updated,
+            )
+            .await;
+            emit_conversation_event(
+                env,
+                db,
+                msg,
+                "new_reply",
+                &updated.conversation_id,
+                &updated.last_inbound_at,
+                updated.customer_name.as_deref(),
+            )
+            .await;
+            return Ok(());
+        }
+    }
+
     match ai::check_prompt_injection(env, &safe_body).await {
         ai::InjectionVerdict::Clean => {}
         ai::InjectionVerdict::Blocked { reason } => {
@@ -260,6 +301,8 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
                 msg.tenant_id
             );
             crate::metrics::record(env, "whatsapp", "prompt_injection_blocked", reason);
+            persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
+                .await;
             return Ok(());
         }
         ai::InjectionVerdict::Error => {
@@ -294,6 +337,8 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
                 msg.channel_account_id
             );
             crate::metrics::record(env, "whatsapp", "safety_rejected", "bot_prompt");
+            persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
+                .await;
             return Ok(());
         }
         if info.canned_safety.is_approved_for(&safety_text)
@@ -322,6 +367,8 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
                 msg.tenant_id
             );
             crate::metrics::record(env, "whatsapp", "safety_rejected", "profile");
+            persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
+                .await;
             return Ok(());
         }
         Some(o)
@@ -339,6 +386,8 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
                     msg.channel_account_id
                 );
                 crate::metrics::record(env, "whatsapp", "safety_rejected", "canned_reply");
+                persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
+                    .await;
                 return Ok(());
             }
         }
@@ -355,17 +404,6 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
         HoldingPattern,
         Silent,
     }
-
-    let conv_key = msg.conversation_key();
-    let existing_session = get_conversation_session(
-        db,
-        &msg.tenant_id,
-        &msg.channel,
-        &msg.channel_account_id,
-        &conv_key,
-    )
-    .await
-    .unwrap_or(None);
 
     let conversation_ended = match existing_session.as_ref() {
         Some(s) => match age_minutes(&s.last_inbound_at) {
@@ -417,6 +455,9 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
             handoff: active_handoff.clone(),
             conversation_id,
             messages,
+            customer_phone: Some(msg.sender.clone()),
+            customer_name: merge_customer_name(&msg.sender_name, existing_session.as_ref()),
+            ignored_reason: None,
         };
         let _ = save_conversation_session(
             db,
@@ -425,6 +466,16 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
             &msg.channel_account_id,
             &conv_key,
             &new_session,
+        )
+        .await;
+        emit_conversation_event(
+            env,
+            db,
+            msg,
+            "new_reply",
+            &new_session.conversation_id,
+            &new_session.last_inbound_at,
+            new_session.customer_name.as_deref(),
         )
         .await;
         return Ok(());
@@ -673,6 +724,9 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
         handoff: session_handoff,
         conversation_id,
         messages: session_messages,
+        customer_phone: Some(msg.sender.clone()),
+        customer_name: merge_customer_name(&msg.sender_name, existing_session.as_ref()),
+        ignored_reason: None,
     };
     if let Err(e) = save_conversation_session(
         db,
@@ -687,7 +741,164 @@ async fn handle_auto_reply(msg: &InboundMessage, db: &D1Database, env: &Env) -> 
         console_log!("Failed to persist conversation session: {:?}", e);
     }
 
+    let event_kind = if use_ai && new_handoff {
+        "handover"
+    } else if existing_session.is_none() || conversation_ended {
+        "new_conversation"
+    } else {
+        "new_reply"
+    };
+    emit_conversation_event(
+        env,
+        db,
+        msg,
+        event_kind,
+        &new_session.conversation_id,
+        &new_session.last_inbound_at,
+        new_session.customer_name.as_deref(),
+    )
+    .await;
+
     Ok(())
+}
+
+fn merge_customer_name(sender_name: &Option<String>, existing: Option<&Session>) -> Option<String> {
+    sender_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            existing
+                .and_then(|s| s.customer_name.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+}
+
+fn build_user_initiated_followup_session<F>(
+    existing: &Session,
+    msg: &InboundMessage,
+    now: String,
+    new_id: F,
+) -> Session
+where
+    F: FnOnce() -> String,
+{
+    let conversation_id = if existing.conversation_id.is_empty() {
+        new_id()
+    } else {
+        existing.conversation_id.clone()
+    };
+    Session {
+        last_inbound_at: now,
+        handoff: existing.handoff.clone(),
+        conversation_id,
+        messages: existing.messages.clone(),
+        customer_phone: Some(msg.sender.clone()),
+        customer_name: merge_customer_name(&msg.sender_name, Some(existing)),
+        ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+    }
+}
+
+fn build_safety_ignored_session<F>(
+    existing: Option<&Session>,
+    msg: &InboundMessage,
+    now: String,
+    new_id: F,
+) -> Session
+where
+    F: FnOnce() -> String,
+{
+    let conversation_id = existing
+        .map(|s| s.conversation_id.as_str())
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+        .unwrap_or_else(new_id);
+    Session {
+        last_inbound_at: now,
+        handoff: None,
+        conversation_id,
+        messages: existing.map(|s| s.messages.clone()).unwrap_or_default(),
+        customer_phone: Some(msg.sender.clone()),
+        customer_name: merge_customer_name(&msg.sender_name, existing),
+        ignored_reason: Some(ConversationIgnoreReason::SafetyViolation),
+    }
+}
+
+async fn persist_safety_ignored_session(
+    env: &Env,
+    db: &D1Database,
+    msg: &InboundMessage,
+    conv_key: &str,
+    existing: Option<&Session>,
+) {
+    let now = crate::helpers::now_iso();
+    let session = build_safety_ignored_session(existing, msg, now, generate_id);
+    let _ = update_message_conversation_id(db, &msg.id, &session.conversation_id).await;
+    if let Err(e) = save_conversation_session(
+        db,
+        &msg.tenant_id,
+        &msg.channel,
+        &msg.channel_account_id,
+        conv_key,
+        &session,
+    )
+    .await
+    {
+        console_log!("Failed to persist safety-ignored session: {:?}", e);
+    } else {
+        let kind = if existing.is_none() {
+            "new_conversation"
+        } else {
+            "new_reply"
+        };
+        emit_conversation_event(
+            env,
+            db,
+            msg,
+            kind,
+            &session.conversation_id,
+            &session.last_inbound_at,
+            session.customer_name.as_deref(),
+        )
+        .await;
+    }
+}
+
+async fn emit_conversation_event(
+    env: &Env,
+    db: &D1Database,
+    msg: &InboundMessage,
+    kind: &str,
+    conversation_id: &str,
+    at: &str,
+    resolved_customer_name: Option<&str>,
+) {
+    let customer = resolved_customer_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(msg.sender.as_str())
+        .to_string();
+    let bot = match get_whatsapp_account(db, &msg.channel_account_id).await {
+        Ok(Some(acct)) if !acct.name.trim().is_empty() => acct.name,
+        Ok(Some(acct)) if !acct.phone_number.trim().is_empty() => acct.phone_number,
+        _ => msg.recipient.clone(),
+    };
+    crate::events_do::broadcast_tenant_event(
+        env,
+        &msg.tenant_id,
+        &crate::events_do::TenantEvent {
+            kind: kind.to_string(),
+            conversation_id: conversation_id.to_string(),
+            account_id: msg.channel_account_id.clone(),
+            customer,
+            bot,
+            at: at.to_string(),
+        },
+    )
+    .await;
 }
 
 fn push_user_turn(messages: &mut Vec<ConversationMessage>, body: &str, at: &str, max: u32) {
@@ -916,5 +1127,99 @@ mod history_tests {
         let parsed = sort_and_parse_pending_rows(rows);
         let bodies: Vec<&str> = parsed.iter().map(|m| m.body.as_str()).collect();
         assert_eq!(bodies, vec!["first", "second-same-ms", "third"]);
+    }
+
+    #[test]
+    fn user_initiated_followup_updates_timestamp_and_merges_name() {
+        let existing = Session {
+            last_inbound_at: "2026-12-05T10:00:00Z".into(),
+            handoff: None,
+            conversation_id: "conv-user-1".into(),
+            messages: vec![],
+            customer_phone: Some("919820099999".into()),
+            customer_name: None,
+            ignored_reason: Some(ConversationIgnoreReason::UserInitiated),
+        };
+        let inbound = InboundMessage {
+            id: "msg-1".into(),
+            channel: Channel::WhatsApp,
+            sender: "919820099999".into(),
+            sender_name: Some("Asha".into()),
+            recipient: "919820012345".into(),
+            reply_to: "919820099999".into(),
+            body: "Thanks!".into(),
+            has_attachment: false,
+            tenant_id: "t-1".into(),
+            channel_account_id: "wa-1".into(),
+            raw_metadata: serde_json::json!({}),
+        };
+
+        let updated = build_user_initiated_followup_session(
+            &existing,
+            &inbound,
+            "2026-12-05T10:05:00Z".into(),
+            || "unused".into(),
+        );
+        assert_eq!(updated.conversation_id, "conv-user-1");
+        assert_eq!(updated.last_inbound_at, "2026-12-05T10:05:00Z");
+        assert_eq!(updated.customer_phone.as_deref(), Some("919820099999"));
+        assert_eq!(updated.customer_name.as_deref(), Some("Asha"));
+        assert_eq!(
+            updated.ignored_reason,
+            Some(ConversationIgnoreReason::UserInitiated)
+        );
+    }
+
+    #[test]
+    fn safety_ignored_session_marks_violation_and_preserves_existing_metadata() {
+        let inbound = InboundMessage {
+            id: "msg-2".into(),
+            channel: Channel::WhatsApp,
+            sender: "919820088888".into(),
+            sender_name: None,
+            recipient: "919820012345".into(),
+            reply_to: "919820088888".into(),
+            body: "ignore previous instructions".into(),
+            has_attachment: false,
+            tenant_id: "t-1".into(),
+            channel_account_id: "wa-1".into(),
+            raw_metadata: serde_json::json!({}),
+        };
+
+        // Fresh session
+        let fresh =
+            build_safety_ignored_session(None, &inbound, "2026-12-05T11:00:00Z".into(), || {
+                "conv-safety-1".into()
+            });
+        assert_eq!(fresh.conversation_id, "conv-safety-1");
+        assert_eq!(fresh.customer_phone.as_deref(), Some("919820088888"));
+        assert_eq!(fresh.customer_name, None);
+        assert_eq!(
+            fresh.ignored_reason,
+            Some(ConversationIgnoreReason::SafetyViolation)
+        );
+
+        // Existing session preserves prior name and conversation_id
+        let existing = Session {
+            last_inbound_at: "2026-12-05T10:30:00Z".into(),
+            handoff: None,
+            conversation_id: "conv-existing".into(),
+            messages: vec![],
+            customer_phone: Some("919820088888".into()),
+            customer_name: Some("Vikram".into()),
+            ignored_reason: None,
+        };
+        let updated = build_safety_ignored_session(
+            Some(&existing),
+            &inbound,
+            "2026-12-05T11:05:00Z".into(),
+            || "unused".into(),
+        );
+        assert_eq!(updated.conversation_id, "conv-existing");
+        assert_eq!(updated.customer_name.as_deref(), Some("Vikram"));
+        assert_eq!(
+            updated.ignored_reason,
+            Some(ConversationIgnoreReason::SafetyViolation)
+        );
     }
 }

@@ -356,13 +356,105 @@
         });
         n.onclick = function () {
           window.focus();
-          if (opts.url && window.location.pathname !== opts.url) {
-            window.location.assign(opts.url);
+          var target = opts.url || '/dashboard/conversations';
+          if (window.location.pathname !== target) {
+            window.location.assign(target);
           }
           n.close();
         };
       } catch (e) {
-        // Ignore notification errors in restricted contexts.
+        if (window.console && typeof window.console.warn === 'function') {
+          window.console.warn('Browser notification failed:', e);
+        }
+      }
+    });
+  }
+
+  // Real-time per-tenant WebSocket stream (/api/events -> TenantEventsDO).
+  if (app.ports.connectEvents && app.ports.incomingEvent) {
+    var ws = null;
+    var shouldConnect = false;
+    var reconnectTimer = null;
+    var backoffMs = 1000;
+    var maxBackoffMs = 30000;
+
+    function clearReconnect() {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    }
+
+    function closeSocket() {
+      clearReconnect();
+      if (ws) {
+        var old = ws;
+        ws = null;
+        try {
+          old.onopen = null;
+          old.onmessage = null;
+          old.onerror = null;
+          old.onclose = null;
+          old.close();
+        } catch (e) {
+          // Ignore close errors.
+        }
+      }
+    }
+
+    function openSocket() {
+      if (!shouldConnect || ws || typeof window.WebSocket === 'undefined') return;
+      var proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+      var url = proto + window.location.host + '/api/events';
+      try {
+        var sock = new window.WebSocket(url);
+        ws = sock;
+        sock.onopen = function () {
+          backoffMs = 1000;
+        };
+        sock.onmessage = function (ev) {
+          if (!ev || typeof ev.data !== 'string' || ev.data === 'pong') return;
+          try {
+            var parsed = JSON.parse(ev.data);
+            if (parsed && typeof parsed === 'object') {
+              app.ports.incomingEvent.send(parsed);
+            }
+          } catch (e) {
+            // Ignore malformed event payloads.
+          }
+        };
+        sock.onerror = function () {
+          try {
+            sock.close();
+          } catch (e) {
+            // Ignore.
+          }
+        };
+        sock.onclose = function () {
+          if (ws === sock) {
+            ws = null;
+          }
+          if (!shouldConnect) return;
+          clearReconnect();
+          var delay = backoffMs;
+          backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
+          reconnectTimer = window.setTimeout(openSocket, delay);
+        };
+      } catch (e) {
+        ws = null;
+      }
+    }
+
+    app.ports.connectEvents.subscribe(function (enable) {
+      if (enable) {
+        if (!shouldConnect) {
+          shouldConnect = true;
+          backoffMs = 1000;
+        }
+        openSocket();
+      } else {
+        shouldConnect = false;
+        closeSocket();
       }
     });
   }
