@@ -17,6 +17,7 @@ const MAX_HISTORY_RANGE: (u32, u32) = (
 
 const SUPPORTED_LOCALES: &[&str] = &["en-IN", "en-US"];
 const SUPPORTED_CURRENCIES: &[&str] = &["INR", "USD"];
+const MAX_WHATSAPP_PHONES: usize = 5;
 
 #[derive(Serialize)]
 pub struct SettingsView {
@@ -33,6 +34,9 @@ pub struct SettingsView {
 struct NotificationsView {
     handoff_email: bool,
     emails: Vec<String>,
+    handoff_whatsapp: bool,
+    whatsapp_phones: Vec<String>,
+    whatsapp_notify_available: bool,
 }
 
 #[derive(Serialize)]
@@ -85,6 +89,7 @@ async fn get(env: &Env, tenant_id: &str) -> Result<Response> {
         &state.notifications,
         &tenant.locale,
         tenant.currency,
+        whatsapp_notify_available(env),
     ))
 }
 
@@ -108,6 +113,7 @@ async fn put(env: &Env, tenant_id: &str, body: &serde_json::Value) -> Result<Res
 
     let mut tenant_changed = false;
     let mut next_emails: Option<Vec<String>> = None;
+    let mut enabled_whatsapp_notify = false;
 
     if let Some(notif) = body.get("notifications") {
         if let Some(v) = notif.get("handoff_email").and_then(|v| v.as_bool()) {
@@ -129,6 +135,22 @@ async fn put(env: &Env, tenant_id: &str, body: &serde_json::Value) -> Result<Res
                 }
             }
             next_emails = Some(cleaned);
+        }
+        if let Some(v) = notif.get("handoff_whatsapp").and_then(|v| v.as_bool()) {
+            state.notifications.handoff_whatsapp = v;
+            onboarding_changed = true;
+            if v {
+                enabled_whatsapp_notify = true;
+            }
+        }
+        if let Some(arr) = notif.get("whatsapp_phones").and_then(|v| v.as_array()) {
+            match parse_whatsapp_phones(arr) {
+                Ok(phones) => {
+                    state.notifications.whatsapp_phones = phones;
+                    onboarding_changed = true;
+                }
+                Err(message) => return super::invalid(&message),
+            }
         }
     }
 
@@ -168,6 +190,9 @@ async fn put(env: &Env, tenant_id: &str, body: &serde_json::Value) -> Result<Res
     if onboarding_changed {
         storage::save_onboarding(&db, tenant_id, &state).await?;
     }
+    if enabled_whatsapp_notify {
+        crate::escalations::ensure_notify_template_if_configured(env, &db).await;
+    }
     if let Some(value) = body.get("locale") {
         match parse_locale(value) {
             Ok(tag) => {
@@ -197,6 +222,7 @@ async fn put(env: &Env, tenant_id: &str, body: &serde_json::Value) -> Result<Res
         &state.notifications,
         &tenant.locale,
         tenant.currency,
+        whatsapp_notify_available(env),
     ))
 }
 
@@ -275,12 +301,60 @@ fn is_valid_email(email: &str) -> bool {
         && !domain.ends_with('.')
 }
 
+fn whatsapp_notify_available(env: &Env) -> bool {
+    env.var("NOTIFY_WHATSAPP_PHONE_NUMBER_ID")
+        .ok()
+        .map(|v| v.to_string())
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn normalize_whatsapp_phone(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    let without_plus = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    let stripped: String = without_plus
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '-' | '(' | ')'))
+        .collect();
+    if stripped.is_empty()
+        || !stripped.chars().all(|c| c.is_ascii_digit())
+        || !(8..=15).contains(&stripped.len())
+    {
+        return Err(
+            "Enter a valid WhatsApp phone number with country code (8–15 digits, e.g. +91 97109 46563)."
+                .to_string(),
+        );
+    }
+    Ok(format!("+{stripped}"))
+}
+
+fn parse_whatsapp_phones(arr: &[serde_json::Value]) -> std::result::Result<Vec<String>, String> {
+    let mut cleaned = Vec::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            return Err(
+                "Enter a valid WhatsApp phone number with country code (8–15 digits, e.g. +91 97109 46563)."
+                    .to_string(),
+            );
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let normalized = normalize_whatsapp_phone(raw)?;
+        if !cleaned.contains(&normalized) {
+            cleaned.push(normalized);
+        }
+    }
+    cleaned.truncate(MAX_WHATSAPP_PHONES);
+    Ok(cleaned)
+}
+
 fn view(
     email: &str,
     conversation: &ConversationConfig,
     notifications: &NotificationConfig,
     locale: &str,
     currency: Currency,
+    whatsapp_notify_available: bool,
 ) -> SettingsView {
     SettingsView {
         email: email.to_string(),
@@ -313,6 +387,9 @@ fn view(
             } else {
                 Vec::new()
             },
+            handoff_whatsapp: notifications.handoff_whatsapp,
+            whatsapp_phones: notifications.whatsapp_phones.clone(),
+            whatsapp_notify_available,
         },
         locale: locale.to_string(),
         currency: currency.as_str().to_string(),
@@ -374,5 +451,63 @@ mod tests {
         assert!(parse_locale(&json!("fr-FR")).is_err());
         assert_eq!(parse_currency(&json!("usd")).unwrap(), Currency::Usd);
         assert!(parse_currency(&json!("EUR")).is_err());
+    }
+
+    #[test]
+    fn normalize_whatsapp_phone_strips_formatting_and_normalizes_plus() {
+        assert_eq!(
+            normalize_whatsapp_phone("+91 97109 46563").unwrap(),
+            "+919710946563"
+        );
+        assert_eq!(
+            normalize_whatsapp_phone("91-97109-46563").unwrap(),
+            "+919710946563"
+        );
+        assert_eq!(
+            normalize_whatsapp_phone("+1 (415) 555-2671").unwrap(),
+            "+14155552671"
+        );
+        assert_eq!(normalize_whatsapp_phone("12345678").unwrap(), "+12345678");
+        assert_eq!(
+            normalize_whatsapp_phone("+123456789012345").unwrap(),
+            "+123456789012345"
+        );
+    }
+
+    #[test]
+    fn normalize_whatsapp_phone_rejects_invalid_inputs() {
+        assert!(normalize_whatsapp_phone("1234567").is_err());
+        assert!(normalize_whatsapp_phone("1234567890123456").is_err());
+        assert!(normalize_whatsapp_phone("+91 97109 abcde").is_err());
+        assert!(normalize_whatsapp_phone("++919710946563").is_err());
+        assert!(normalize_whatsapp_phone("   ").is_err());
+    }
+
+    #[test]
+    fn parse_whatsapp_phones_deduplicates_skips_blank_and_caps_at_five() {
+        let input = vec![
+            json!("+91 97109 46563"),
+            json!(""),
+            json!("91-97109-46563"),
+            json!("+1 (415) 555-0001"),
+            json!("+1 (415) 555-0002"),
+            json!("+1 (415) 555-0003"),
+            json!("+1 (415) 555-0004"),
+            json!("+1 (415) 555-0005"),
+        ];
+        let parsed = parse_whatsapp_phones(&input).unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                "+919710946563",
+                "+14155550001",
+                "+14155550002",
+                "+14155550003",
+                "+14155550004",
+            ]
+        );
+
+        let bad = vec![json!("+91 97109 46563"), json!("not-a-phone")];
+        assert!(parse_whatsapp_phones(&bad).is_err());
     }
 }

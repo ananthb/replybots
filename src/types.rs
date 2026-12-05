@@ -560,6 +560,10 @@ pub struct NotificationConfig {
     pub handoff_email: bool,
     #[serde(default)]
     pub emails: Vec<String>,
+    #[serde(default)]
+    pub handoff_whatsapp: bool,
+    #[serde(default)]
+    pub whatsapp_phones: Vec<String>,
 }
 
 impl Default for NotificationConfig {
@@ -567,6 +571,8 @@ impl Default for NotificationConfig {
         Self {
             handoff_email: true,
             emails: Vec::new(),
+            handoff_whatsapp: false,
+            whatsapp_phones: Vec::new(),
         }
     }
 }

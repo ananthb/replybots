@@ -1061,6 +1061,9 @@ startWhatsAppLogin =
 type alias NotificationSettings =
     { handoffEmail : Bool
     , emails : List String
+    , handoffWhatsapp : Bool
+    , whatsappPhones : List String
+    , whatsappNotifyAvailable : Bool
     }
 
 
@@ -1126,7 +1129,14 @@ saveConversation conversation =
         settingsDecoder
 
 
-saveNotifications : NotificationSettings -> (Data SettingsView -> msg) -> Cmd msg
+saveNotifications :
+    { handoffEmail : Bool
+    , emails : List String
+    , handoffWhatsapp : Bool
+    , whatsappPhones : List String
+    }
+    -> (Data SettingsView -> msg)
+    -> Cmd msg
 saveNotifications notifications =
     put "/api/settings"
         (E.object
@@ -1134,6 +1144,8 @@ saveNotifications notifications =
               , E.object
                     [ ( "handoff_email", E.bool notifications.handoffEmail )
                     , ( "emails", E.list E.string notifications.emails )
+                    , ( "handoff_whatsapp", E.bool notifications.handoffWhatsapp )
+                    , ( "whatsapp_phones", E.list E.string notifications.whatsappPhones )
                     ]
               )
             ]
@@ -1176,9 +1188,12 @@ settingsDecoder =
 
 notificationsDecoder : Decoder NotificationSettings
 notificationsDecoder =
-    D.map2 NotificationSettings
+    D.map5 NotificationSettings
         (D.field "handoff_email" D.bool)
         (withDefault [] (D.field "emails" (D.list D.string)))
+        (withDefault False (D.field "handoff_whatsapp" D.bool))
+        (withDefault [] (D.field "whatsapp_phones" (D.list D.string)))
+        (withDefault False (D.field "whatsapp_notify_available" D.bool))
 
 
 conversationDecoder : Decoder ConversationSettings

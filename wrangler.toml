@@ -85,6 +85,10 @@ ENVIRONMENT = "production"
 #   EMAIL_DOMAIN               Domain outbound handoff emails are sent from, e.g. replybots.io
 #                              (optional — no MX needed, nothing received here)
 #   WHATSAPP_WABA_ID           Fallback WhatsApp Business Account ID (optional)
+#   NOTIFY_WHATSAPP_PHONE_NUMBER_ID  Dedicated sender Phone Number ID for WhatsApp admin alerts (optional; no-op when unset)
+#   NOTIFY_WHATSAPP_WABA_ID          WABA ID for auto-installing the Utility template (optional; auto-resolved from D1 if unset)
+#   NOTIFY_WHATSAPP_TEMPLATE_NAME    Approved Meta Utility template name for admin alerts (optional, default "replybots_handover_alert")
+#   NOTIFY_WHATSAPP_TEMPLATE_LANG    Template language code (optional, default "en")
 
 [observability.logs]
 enabled = true
@@ -117,11 +121,12 @@ class_name = "TenantEventsDO"
 
 # ============================================================================
 # Secrets the worker reads (set via `wrangler secret put`):
-#   WHATSAPP_ACCESS_TOKEN      System user token for WhatsApp Graph API calls
-#   WHATSAPP_VERIFY_TOKEN      WhatsApp webhook verification token
-#   META_APP_SECRET            Meta app secret
-#   RAZORPAY_KEY_SECRET        Razorpay key secret
-#   RAZORPAY_WEBHOOK_SECRET    Razorpay webhook secret
+#   WHATSAPP_ACCESS_TOKEN         System user token for WhatsApp Graph API calls
+#   NOTIFY_WHATSAPP_ACCESS_TOKEN  Optional token for the admin alert sender (falls back to WHATSAPP_ACCESS_TOKEN)
+#   WHATSAPP_VERIFY_TOKEN         WhatsApp webhook verification token
+#   META_APP_SECRET               Meta app secret
+#   RAZORPAY_KEY_SECRET           Razorpay key secret
+#   RAZORPAY_WEBHOOK_SECRET       Razorpay webhook secret
 # ============================================================================
 # Optional overrides (defaults baked into the worker):
 #   AI_MODEL                   Workers AI reply model (default @cf/meta/llama-4-scout-17b-16e-instruct)
