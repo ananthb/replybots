@@ -18,6 +18,7 @@ mod helpers;
 mod locale;
 mod metrics;
 mod pipeline;
+mod preview_replies;
 mod prompt;
 mod risk;
 mod safety;
@@ -209,6 +210,7 @@ async fn handle_request(req: Request, env: Env, ctx: &Context) -> Result<Respons
     let req_base = format!("{}://{}", url.scheme(), host);
 
     match path {
+        "/preview/replies" => return preview_replies::handle(req, env).await,
         "/robots.txt" => {
             let body = format!(
                 "User-agent: *\nAllow: /\nAllow: /demo\nAllow: /terms\nAllow: /privacy\nAllow: /data-deletion\nDisallow: /api\nDisallow: /dashboard\nDisallow: /wizard\nDisallow: /auth\nDisallow: /webhook\nDisallow: /whatsapp\n\nSitemap: {req_base}/sitemap.txt\n"

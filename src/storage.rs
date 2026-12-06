@@ -1341,6 +1341,30 @@ pub async fn save_onboarding(
 // Rate Limits (D1)
 // ============================================================================
 
+/// Share a fixed hourly budget across preview branches using the preview D1.
+pub async fn take_preview_reply_slot(db: &D1Database) -> Result<bool> {
+    let now = now_epoch_secs();
+    let count = db
+        .prepare(
+            "INSERT INTO rate_limits (bucket_key, count, expires_at)
+             VALUES ('preview:reply-simulator', 1, ?)
+             ON CONFLICT(bucket_key) DO UPDATE SET
+                 count = CASE WHEN expires_at <= ? THEN 1 ELSE count + 1 END,
+                 expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
+             WHERE expires_at <= ? OR count < 20
+             RETURNING count",
+        )
+        .bind(&[
+            JsValue::from((now + 3_600) as f64),
+            JsValue::from(now as f64),
+            JsValue::from(now as f64),
+            JsValue::from(now as f64),
+        ])?
+        .first::<i64>(Some("count"))
+        .await?;
+    Ok(count.is_some())
+}
+
 pub async fn get_rate_limit(db: &D1Database, bucket_key: &str) -> Result<i64> {
     let now = now_epoch_secs();
     let row = db
