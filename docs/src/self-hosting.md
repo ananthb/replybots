@@ -76,3 +76,21 @@ node scripts/test-server.mjs
 ```
 
 `scripts/test-server.mjs` applies `migrations/` to local D1 and starts `wrangler dev --local` with `DEV_MODE=1`.
+
+## Test a PR preview without WhatsApp
+
+On an Access-protected Replybots Worker Preview, open `/preview/replies`, sign
+in to Cloudflare Access, and enter a fictional customer message. For example,
+ask when the preview bakery opens. The page shows the result using the
+preview's Workers AI binding and the normal inline reply pipeline, including
+burst buffering, the safety checks, and reply generation. It uses fresh
+synthetic D1 records for each run and cleans them up after processing.
+
+The simulator is limited to 20 runs per hour across previews using the same D1
+database. It sends no WhatsApp messages, typing indicators, or notifications.
+Queue delivery, retries, the dead-letter queue, and Meta delivery still require
+local queue tests or staging infrastructure.
+
+For a local deterministic check, start the local Worker with both
+`ENVIRONMENT=preview` and `DEV_MODE=1`, then open the same path on localhost.
+Production returns 404 for the simulator.

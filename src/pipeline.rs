@@ -97,7 +97,47 @@ async fn enqueue_or_process(msg: InboundMessage, env: &Env) -> Result<()> {
 pub async fn process_queued_reply(job: &ReplyQueueJob, env: &Env) -> Result<()> {
     validate_reply_job(job)?;
     let db = env.d1("DB")?;
-    handle_auto_reply(&job.message, &db, env, &job.batch_id).await
+    handle_auto_reply(
+        &job.message,
+        &db,
+        env,
+        &job.batch_id,
+        ReplyDelivery::WhatsApp,
+    )
+    .await
+}
+
+enum ReplyDelivery<'a> {
+    WhatsApp,
+    Capture(&'a mut Option<String>),
+}
+
+/// Use the same burst and reply path while capturing the outbound text locally.
+pub async fn simulate_preview_reply(
+    message: &InboundMessage,
+    db: &D1Database,
+    env: &Env,
+) -> Result<Option<String>> {
+    if !crate::preview_replies::enabled(env) {
+        return Err(Error::from("Reply simulation requires a preview"));
+    }
+
+    save_inbound_message(db, message, None).await?;
+    let Some(batch) =
+        buffer_and_flush(db, message, wait_seconds_to_ms(default_wait_seconds())).await?
+    else {
+        return Err(Error::from("No simulated message batch"));
+    };
+    let mut reply = None;
+    handle_auto_reply(
+        &batch,
+        db,
+        env,
+        &batch.id,
+        ReplyDelivery::Capture(&mut reply),
+    )
+    .await?;
+    Ok(reply)
 }
 
 /// Alert the tenant about an exhausted job without re-running the reply.
@@ -332,7 +372,10 @@ async fn handle_auto_reply(
     db: &D1Database,
     env: &Env,
     batch_id: &str,
+    delivery: ReplyDelivery<'_>,
 ) -> Result<()> {
+    let is_live = matches!(&delivery, ReplyDelivery::WhatsApp);
+    let event_env = is_live.then_some(env);
     let outbound_msg_id = outbound_reply_message_id(batch_id);
     if has_message(db, &outbound_msg_id).await? {
         return Ok(());
@@ -374,7 +417,7 @@ async fn handle_auto_reply(
             .await;
             let event_kind = safety_followup_event_kind(&updated);
             emit_conversation_event(
-                env,
+                event_env,
                 db,
                 msg,
                 event_kind,
@@ -383,7 +426,7 @@ async fn handle_auto_reply(
                 updated.customer_name.as_deref(),
             )
             .await;
-            if !updated.safety_human_responded {
+            if is_live && !updated.safety_human_responded {
                 let bot_info = resolve_bot_notify_info(db, msg).await;
                 if let Err(e) = crate::escalations::notify_human_requested(
                     env,
@@ -432,7 +475,7 @@ async fn handle_auto_reply(
                     )
                     .await;
                     emit_conversation_event(
-                        env,
+                        event_env,
                         db,
                         msg,
                         "new_reply",
@@ -461,8 +504,14 @@ async fn handle_auto_reply(
                 msg.tenant_id
             );
             crate::metrics::record(env, "whatsapp", "prompt_injection_blocked", reason);
-            persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
-                .await;
+            persist_safety_ignored_session(
+                event_env,
+                db,
+                msg,
+                &conv_key,
+                existing_session.as_ref(),
+            )
+            .await;
             return Ok(());
         }
         ai::InjectionVerdict::Error => {
@@ -497,8 +546,14 @@ async fn handle_auto_reply(
                 msg.channel_account_id
             );
             crate::metrics::record(env, "whatsapp", "safety_rejected", "bot_prompt");
-            persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
-                .await;
+            persist_safety_ignored_session(
+                event_env,
+                db,
+                msg,
+                &conv_key,
+                existing_session.as_ref(),
+            )
+            .await;
             return Ok(());
         }
         if info.canned_safety.is_approved_for(&safety_text)
@@ -526,8 +581,14 @@ async fn handle_auto_reply(
                 msg.tenant_id
             );
             crate::metrics::record(env, "whatsapp", "safety_rejected", "profile");
-            persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
-                .await;
+            persist_safety_ignored_session(
+                event_env,
+                db,
+                msg,
+                &conv_key,
+                existing_session.as_ref(),
+            )
+            .await;
             return Ok(());
         }
     } else if let Some(idx) = matched_rule_idx {
@@ -543,8 +604,14 @@ async fn handle_auto_reply(
                 msg.channel_account_id
             );
             crate::metrics::record(env, "whatsapp", "safety_rejected", "canned_reply");
-            persist_safety_ignored_session(env, db, msg, &conv_key, existing_session.as_ref())
-                .await;
+            persist_safety_ignored_session(
+                event_env,
+                db,
+                msg,
+                &conv_key,
+                existing_session.as_ref(),
+            )
+            .await;
             return Ok(());
         }
     }
@@ -620,7 +687,7 @@ async fn handle_auto_reply(
         )
         .await;
         emit_conversation_event(
-            env,
+            event_env,
             db,
             msg,
             "new_reply",
@@ -747,20 +814,28 @@ async fn handle_auto_reply(
         }
     }
 
-    if channel::send_typing_indicator(
-        env,
-        &msg.channel,
-        &msg.raw_metadata,
-        config.access_token.as_deref(),
-    )
-    .await
-    .unwrap_or(false)
-    {
-        sleep_ms(1000).await;
-    }
+    let dispatch = match delivery {
+        ReplyDelivery::Capture(captured) => {
+            *captured = Some(reply.clone());
+            Ok(())
+        }
+        ReplyDelivery::WhatsApp => {
+            if channel::send_typing_indicator(
+                env,
+                &msg.channel,
+                &msg.raw_metadata,
+                config.access_token.as_deref(),
+            )
+            .await
+            .unwrap_or(false)
+            {
+                sleep_ms(1000).await;
+            }
 
-    if let Err(error) = channel::send_reply(env, msg, &reply, config.access_token.as_deref()).await
-    {
+            channel::send_reply(env, msg, &reply, config.access_token.as_deref()).await
+        }
+    };
+    if let Err(error) = dispatch {
         console_log!("Auto-reply send error for batch_id={}: {:?}", msg.id, error);
         let (definitely_unsent, retry) = match &error {
             WhatsAppSendError::DeliveryUnknown(_) => (false, false),
@@ -781,12 +856,14 @@ async fn handle_auto_reply(
         return Ok(());
     }
 
-    crate::metrics::record(
-        env,
-        "whatsapp",
-        "reply_sent",
-        if send_canned { "rule" } else { "ai" },
-    );
+    if is_live {
+        crate::metrics::record(
+            env,
+            "whatsapp",
+            "reply_sent",
+            if send_canned { "rule" } else { "ai" },
+        );
+    }
 
     let action = if send_canned {
         MessageAction::CannedReply
@@ -820,7 +897,7 @@ async fn handle_auto_reply(
         h
     };
 
-    if use_ai && new_handoff {
+    if is_live && use_ai && new_handoff {
         let bot_info = resolve_bot_notify_info(db, msg).await;
         let escalation_reason = match risk_reason {
             Some(r) => crate::escalations::EscalationReason::Risk(r),
@@ -885,7 +962,7 @@ async fn handle_auto_reply(
         "new_reply"
     };
     emit_conversation_event(
-        env,
+        event_env,
         db,
         msg,
         event_kind,
@@ -1027,7 +1104,7 @@ where
 }
 
 async fn persist_safety_ignored_session(
-    env: &Env,
+    env: Option<&Env>,
     db: &D1Database,
     msg: &InboundMessage,
     conv_key: &str,
@@ -1102,7 +1179,7 @@ async fn resolve_bot_notify_info(db: &D1Database, msg: &InboundMessage) -> BotNo
 }
 
 async fn emit_conversation_event(
-    env: &Env,
+    env: Option<&Env>,
     db: &D1Database,
     msg: &InboundMessage,
     kind: &str,
@@ -1110,6 +1187,7 @@ async fn emit_conversation_event(
     at: &str,
     resolved_customer_name: Option<&str>,
 ) {
+    let Some(env) = env else { return };
     let customer = resolved_customer_name
         .map(str::trim)
         .filter(|s| !s.is_empty())

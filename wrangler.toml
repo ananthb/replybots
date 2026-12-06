@@ -119,6 +119,8 @@ invocation_logs = true
 # ============================================================================
 [previews.vars]
 ENVIRONMENT = "preview"
+PREVIEW_ACCESS_ISSUER = "https://kedi-dev.cloudflareaccess.com"
+PREVIEW_ACCESS_AUDIENCE = "8b6c213e61404dafe1c7563d50093459f4cd5bc67f08d2ffae4b028c7d5741cf"
 
 [[previews.d1_databases]]
 binding = "DB"

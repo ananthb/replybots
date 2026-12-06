@@ -17,6 +17,7 @@
 
 Static files in `public/` are served directly by Cloudflare's `[assets]` edge layer before the Worker runs. Built-in Worker routes:
 
+- `/preview/replies`
 - `/robots.txt`
 - `/sitemap.txt`
 - `/logo.svg`

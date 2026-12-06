@@ -1,0 +1,49 @@
+:root {
+    color-scheme: light dark;
+    font: 1rem / 1.55 system-ui, sans-serif;
+}
+
+body {
+    margin: 0;
+    padding: 2rem 1rem;
+}
+
+main {
+    max-width: 40rem;
+    margin: auto;
+}
+
+form {
+    display: grid;
+    gap: 0.7rem;
+}
+
+textarea,
+button {
+    padding: 0.7rem;
+    border: 1px solid GrayText;
+    border-radius: 0.35rem;
+    font: inherit;
+}
+
+textarea {
+    resize: vertical;
+}
+
+button {
+    justify-self: start;
+    cursor: pointer;
+}
+
+section {
+    margin-top: 1.5rem;
+    border-top: 1px solid GrayText;
+}
+
+section p {
+    white-space: pre-wrap;
+}
+
+.note {
+    color: GrayText;
+}
