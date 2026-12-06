@@ -30,12 +30,14 @@ Default values in `wrangler.toml`:
 | `AI_SAFETY_MODEL` | Workers AI safety classifier (default @cf/meta/llama-guard-3-8b) | `src/safety.rs` |
 | `DEV_MODE` | Set to "1" or "true" in local dev to stub AI/safety & enable /auth/dev-login | `src/dev_bypass.rs` |
 | `EMAIL_DOMAIN` | Domain outbound handoff emails are sent from, e.g. replybots.io | `src/escalations.rs` |
-| `ENVIRONMENT` | Runtime variable | `src/pipeline.rs` |
+| `ENVIRONMENT` | Runtime variable | `src/pipeline.rs`, `src/preview_replies.rs` |
 | `META_APP_ID` | Meta app ID (WhatsApp Embedded Signup) | `src/api/whatsapp.rs`, `src/handlers/whatsapp_signup.rs` |
 | `NOTIFY_WHATSAPP_PHONE_NUMBER_ID` | Dedicated sender Phone Number ID for WhatsApp admin alerts (optional; no-op when unset) | `src/api/settings.rs`, `src/escalations.rs` |
 | `NOTIFY_WHATSAPP_TEMPLATE_LANG` | Template language code (optional, default "en") | `src/escalations.rs` |
 | `NOTIFY_WHATSAPP_TEMPLATE_NAME` | Approved Meta Utility template name for admin alerts (optional, default "replybots_handover_alert") | `src/escalations.rs` |
 | `NOTIFY_WHATSAPP_WABA_ID` | WABA ID for auto-installing the Utility template (optional; auto-resolved from D1 if unset) | `src/escalations.rs` |
+| `PREVIEW_ACCESS_AUDIENCE` | Runtime variable | `src/preview_replies.rs` |
+| `PREVIEW_ACCESS_ISSUER` | Runtime variable | `src/preview_replies.rs` |
 | `PUBLIC_BASE_URL` | Primary site URL, e.g. https://replybots.io | `src/escalations.rs`, `src/handlers/data_deletion.rs`, `src/handlers/whatsapp_signup.rs`, `src/lib.rs` |
 | `RAZORPAY_KEY_ID` | Razorpay key ID | `src/api/billing.rs` |
 | `WHATSAPP_SIGNUP_CONFIG_ID` | Meta Embedded Signup config ID | `src/api/whatsapp.rs` |
