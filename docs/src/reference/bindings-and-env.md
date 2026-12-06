@@ -13,6 +13,7 @@ Worker name: `replybots` (compatibility date `2024-01-01`).
 | `EMAIL` | Send Email | Outbound platform-to-tenant handoff alerts |
 | `REPLY_QUEUE` | Queue Producer | `queue = "replybots-replies"` |
 | — | Queue Consumer | `queue = "replybots-replies"`, `max_retries = 2`, `dead_letter_queue = "replybots-replies-dlq"` |
+| — | Queue Consumer | `queue = "replybots-replies-dlq"`, `max_retries = 2` |
 | — | Static Assets | `directory = "./public"` |
 
 ## Environment Variables (`[vars]`)

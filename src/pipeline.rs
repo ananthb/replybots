@@ -95,11 +95,40 @@ async fn enqueue_or_process(msg: InboundMessage, env: &Env) -> Result<()> {
 /// Process a single reply job. Pre-reservation errors, refunded AI failures,
 /// and explicit rate limits can be retried. Uncertain delivery is never retried.
 pub async fn process_queued_reply(job: &ReplyQueueJob, env: &Env) -> Result<()> {
+    validate_reply_job(job)?;
+    let db = env.d1("DB")?;
+    handle_auto_reply(&job.message, &db, env, &job.batch_id).await
+}
+
+/// Alert the tenant about an exhausted job without re-running the reply.
+pub async fn process_dead_letter_reply(job: &ReplyQueueJob, env: &Env) -> Result<()> {
+    let db = env.d1("DB")?;
+    let action = get_reply_action(&db, &outbound_reply_message_id(&job.batch_id)).await?;
+    if should_alert_for_dead_letter(action.as_deref()) {
+        crate::escalations::notify_reply_failed(env, &db, &job.message).await?;
+    }
+    Ok(())
+}
+
+pub fn validate_reply_job(job: &ReplyQueueJob) -> Result<()> {
     if job.batch_id.is_empty() || job.batch_id != job.message.id {
         return Err(Error::from("Invalid reply queue batch ID"));
     }
-    let db = env.d1("DB")?;
-    handle_auto_reply(&job.message, &db, env, &job.batch_id).await
+    Ok(())
+}
+
+fn should_alert_for_dead_letter(action: Option<&str>) -> bool {
+    !matches!(
+        action,
+        Some(
+            "auto_reply"
+                | "canned_reply"
+                | "no_credits"
+                | "reply_empty"
+                | "reply_dispatch_rejected"
+                | "reply_dispatch_unknown"
+        )
+    )
 }
 
 fn wait_seconds_to_ms(wait_seconds: f64) -> u64 {
@@ -1245,6 +1274,22 @@ mod history_tests {
         assert_eq!(wait_seconds_to_ms(5.0), 5_000);
         assert_eq!(wait_seconds_to_ms(30.0), 5_000);
         assert_eq!(wait_seconds_to_ms(99.0), 5_000);
+    }
+
+    #[test]
+    fn dead_letter_alerts_skip_replies_with_a_recorded_terminal_outcome() {
+        for action in [
+            "auto_reply",
+            "canned_reply",
+            "no_credits",
+            "reply_empty",
+            "reply_dispatch_rejected",
+            "reply_dispatch_unknown",
+        ] {
+            assert!(!should_alert_for_dead_letter(Some(action)), "{action}");
+        }
+        assert!(should_alert_for_dead_letter(None));
+        assert!(should_alert_for_dead_letter(Some("reply_dispatch_pending")));
     }
 
     #[test]

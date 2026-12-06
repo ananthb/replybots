@@ -50,7 +50,7 @@ function generateBindingsAndEnv() {
   ].map((m) => ({ binding: m[1], queue: m[2] }));
   const queueConsumers = [
     ...wrangler.matchAll(
-      /\[\[queues\.consumers\]\]\s*\nqueue\s*=\s*"([^"]+)"([\s\S]*?)(?:\n\[|\n#|$)/g,
+      /\[\[queues\.consumers\]\]\s*\nqueue\s*=\s*"([^"]+)"([\s\S]*?)(?=\n\[|\n#|$)/g,
     ),
   ].map((m) => {
     const body = m[2];

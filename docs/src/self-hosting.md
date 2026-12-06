@@ -27,7 +27,7 @@ wrangler queues create replybots-replies
 wrangler queues create replybots-replies-dlq
 ```
 
-Wrangler registers the production queue consumer and its dead-letter queue at deploy time. Queue and dead-letter messages include inbound text and routing metadata. Version previews process replies inline because Cloudflare does not support queue consumers in previews.
+Wrangler registers both production consumers at deploy time. Queue and dead-letter messages include inbound text and routing metadata. Version previews process replies inline because Cloudflare does not support queue consumers in previews.
 
 ## 4. Configure Environment Variables & Secrets
 

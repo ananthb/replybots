@@ -21,6 +21,8 @@ Application records are stored in Cloudflare D1 (`migrations/0001_create_schema.
 
 A queue job contains inbound message text and routing metadata. These are present in the main queue and dead-letter queue until delivery or expiry. The D1 message history stores metadata only.
 
+The Worker consumes `replybots-replies-dlq` separately. It drops malformed jobs, checks account ownership and the existing reply outcome, and uses the tenant's notification preferences to alert configured email, registered WhatsApp, and open-dashboard browser destinations. Alerts use the customer phone number so the owner can find the conversation. Alerts omit message text and never rerun the failed reply. An atomic D1 claim limits each job to one best-effort alert fan-out. The consumer retries setup errors up to twice. Provider failures after the claim are logged and can leave alerts undelivered. This alert handles jobs delivered to the dead-letter queue. Outcomes acknowledged on the main queue do not trigger it.
+
 An atomic D1 reservation before billing and WhatsApp dispatch prevents repeat sends for the same job, even when an enqueue error triggers inline fallback. A transport timeout or upstream failure can leave delivery uncertain. The Worker keeps the reservation and records `reply_dispatch_unknown` without resending. An interruption after reservation can leave `reply_dispatch_pending`. Separate queue jobs can run out of order, and the existing atomic burst drain has a loss window if execution stops before the job is enqueued.
 
 ## Extending Channels

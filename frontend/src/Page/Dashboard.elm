@@ -1197,6 +1197,14 @@ notificationForEvent evt =
                 , url = convUrl
                 }
 
+        "reply_failed" ->
+            Just
+                { title = "Automated reply failed"
+                , body = "Check the WhatsApp chat with " ++ target ++ " before replying manually."
+                , tag = "reply-failed-" ++ evt.conversationId
+                , url = convUrl
+                }
+
         "new_conversation" ->
             Just
                 { title = "New conversation"
@@ -2573,7 +2581,7 @@ notificationsCard model =
                     , onCheck = SetHandoffWebPush
                     }
                 , p [ class "hint" ]
-                    [ text "Shows live browser alerts for new conversations, replies, and handovers while the dashboard is open." ]
+                    [ text "Shows live browser alerts for conversations, replies, failed replies, and handovers while the dashboard is open." ]
                 , webPushStatus
                 ]
             ]
