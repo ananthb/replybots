@@ -641,6 +641,35 @@ pub async fn has_message(db: &D1Database, id: &str) -> Result<bool> {
     Ok(row.is_some())
 }
 
+pub async fn get_reply_action(db: &D1Database, id: &str) -> Result<Option<String>> {
+    db.prepare("SELECT action_taken FROM messages WHERE id = ?")
+        .bind(&[id.into()])?
+        .first::<String>(Some("action_taken"))
+        .await
+}
+
+/// Claim notification fan-out once without storing any additional customer metadata.
+pub async fn claim_reply_failure_alert(db: &D1Database, message: &InboundMessage) -> Result<bool> {
+    let alert_id = format!("reply-failure-alert:{}", message.id);
+    let inserted = db
+        .prepare(
+            "INSERT INTO messages
+                 (id, channel, direction, sender, recipient, tenant_id, channel_account_id, action_taken)
+             VALUES (?, ?, 'outbound', '', '', ?, ?, 'reply_failure_alert')
+             ON CONFLICT(id) DO NOTHING
+             RETURNING id",
+        )
+        .bind(&[
+            alert_id.into(),
+            message.channel.as_str().into(),
+            message.tenant_id.as_str().into(),
+            message.channel_account_id.as_str().into(),
+        ])?
+        .first::<String>(Some("id"))
+        .await?;
+    Ok(inserted.is_some())
+}
+
 /// Reserve a reply before charging or dispatching. A duplicate job cannot
 /// insert the same ID, even while the original delivery is still in progress.
 pub async fn reserve_reply(

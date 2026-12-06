@@ -1,4 +1,4 @@
-//! Human-handoff notifications.
+//! Tenant alerts for handoffs, safety blocks, and failed replies.
 //!
 //! When the AI emits the handoff sentinel on a customer turn, the
 //! pipeline strips the token, switches the conversation into the
@@ -15,8 +15,8 @@
 //! doesn't reach the tenant is unfortunate; an alert that errors and
 //! takes the whole inbound pipeline down is worse.
 //!
-//! Idempotency: callers MUST guard with `HandoffState::notified`. This
-//! module fans out unconditionally.
+//! Handoff callers guard repeat notices with `HandoffState::notified`.
+//! Dead-letter jobs claim one fan-out attempt in D1.
 
 use std::collections::HashSet;
 
@@ -24,7 +24,7 @@ use worker::*;
 
 use crate::email::send::{send_outbound, OutboundEmail};
 use crate::storage::{get_onboarding, get_tenant, list_whatsapp_accounts};
-use crate::types::{Channel, WhatsAppAccount};
+use crate::types::{Channel, InboundMessage, NotificationConfig, WhatsAppAccount};
 
 const PREVIEW_LEN: usize = 200;
 const DEFAULT_PUBLIC_BASE_URL: &str = "https://replybots.io";
@@ -35,6 +35,7 @@ pub enum EscalationReason {
     RequestedHuman,
     Risk(crate::risk::RiskReason),
     SafetyBlocked,
+    ReplyFailed,
 }
 
 impl EscalationReason {
@@ -43,6 +44,7 @@ impl EscalationReason {
             EscalationReason::RequestedHuman => "Customer needs a human",
             EscalationReason::Risk(_) => "Risk check triggered",
             EscalationReason::SafetyBlocked => "Safety-blocked message",
+            EscalationReason::ReplyFailed => "Automated reply failed",
         }
     }
 }
@@ -78,11 +80,38 @@ pub async fn notify_human_requested(
     bot_phone_digits: &str,
 ) -> Result<()> {
     let onboarding = get_onboarding(db, tenant_id).await?;
-    if !onboarding.notifications.enabled {
-        return Ok(());
-    }
+    dispatch_configured_alert(
+        env,
+        db,
+        &onboarding.notifications,
+        tenant_id,
+        inbound_channel,
+        customer_sender,
+        customer_excerpt,
+        reason,
+        bot_display,
+        bot_phone_number_id,
+        bot_phone_digits,
+    )
+    .await;
+    Ok(())
+}
 
-    let (send_email, send_whatsapp) = active_escalation_channels(&onboarding.notifications);
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_configured_alert(
+    env: &Env,
+    db: &D1Database,
+    notifications: &NotificationConfig,
+    tenant_id: &str,
+    inbound_channel: &Channel,
+    customer_sender: &str,
+    customer_excerpt: &str,
+    reason: EscalationReason,
+    bot_display: &str,
+    bot_phone_number_id: Option<&str>,
+    bot_phone_digits: &str,
+) {
+    let (send_email, send_whatsapp) = active_escalation_channels(notifications);
 
     if send_email {
         let preview = clamp_preview(customer_excerpt);
@@ -90,7 +119,7 @@ pub async fn notify_human_requested(
             env,
             db,
             tenant_id,
-            &onboarding.notifications.emails,
+            &notifications.emails,
             inbound_channel,
             customer_sender,
             &preview,
@@ -98,7 +127,7 @@ pub async fn notify_human_requested(
         )
         .await
         {
-            console_log!("Handoff email notify failed for {tenant_id}: {e:?}");
+            console_log!("Tenant email alert failed for {tenant_id}: {e:?}");
         }
     }
 
@@ -115,10 +144,75 @@ pub async fn notify_human_requested(
         )
         .await
         {
-            console_log!("Handoff WhatsApp notify failed for {tenant_id}: {e:?}");
+            console_log!("Tenant WhatsApp alert failed for {tenant_id}: {e:?}");
         }
     }
+}
 
+pub async fn notify_reply_failed(
+    env: &Env,
+    db: &D1Database,
+    message: &InboundMessage,
+) -> Result<()> {
+    let Some(account) =
+        crate::storage::get_whatsapp_account(db, &message.channel_account_id).await?
+    else {
+        return Ok(());
+    };
+    if account.tenant_id != message.tenant_id {
+        return Ok(());
+    }
+
+    let notifications = get_onboarding(db, &message.tenant_id).await?.notifications;
+    if !notifications.enabled
+        || !(notifications.handoff_email
+            || notifications.handoff_whatsapp
+            || notifications.handoff_web_push)
+    {
+        return Ok(());
+    }
+    if !crate::storage::claim_reply_failure_alert(db, message).await? {
+        return Ok(());
+    }
+
+    let bot = if account.name.trim().is_empty() {
+        account.phone_number.as_str()
+    } else {
+        account.name.as_str()
+    };
+    let bot_phone = extract_digits(&account.phone_number);
+    let customer_phone = extract_digits(&message.sender);
+
+    if notifications.handoff_web_push {
+        crate::events_do::broadcast_tenant_event(
+            env,
+            &message.tenant_id,
+            &crate::events_do::TenantEvent {
+                kind: "reply_failed".into(),
+                conversation_id: message.id.clone(),
+                account_id: account.id,
+                customer: format_customer_phone(&customer_phone),
+                bot: bot.to_string(),
+                at: crate::helpers::now_iso(),
+            },
+        )
+        .await;
+    }
+
+    dispatch_configured_alert(
+        env,
+        db,
+        &notifications,
+        &message.tenant_id,
+        &message.channel,
+        &customer_phone,
+        "",
+        EscalationReason::ReplyFailed,
+        bot,
+        Some(&account.phone_number_id),
+        &bot_phone,
+    )
+    .await;
     Ok(())
 }
 
@@ -165,8 +259,33 @@ async fn dispatch_email(
     };
     let from_addr = format!("noreply@{email_domain}");
 
-    let channel_label = inbound_channel.label();
-    let dashboard_url = format!("{base_url}/dashboard");
+    let (subject, text) =
+        format_email_alert(inbound_channel, customer_sender, preview, reason, &base_url);
+
+    for recipient in recipients {
+        let outbound = OutboundEmail {
+            from: from_addr.clone(),
+            to: recipient,
+            subject: subject.into(),
+            text: Some(text.clone()),
+            html: None,
+            reply_to: None,
+            cc: vec![],
+            bcc: vec![],
+            headers: vec![],
+        };
+        send_outbound(env, &outbound).await?;
+    }
+    Ok(())
+}
+
+fn format_email_alert(
+    inbound_channel: &Channel,
+    customer_sender: &str,
+    preview: &str,
+    reason: EscalationReason,
+    base_url: &str,
+) -> (&'static str, String) {
     let why = match reason {
         EscalationReason::Risk(r) => format!(
             "replybots wrote a reply and did not send it, because {}.\n\n",
@@ -177,7 +296,16 @@ async fn dispatch_email(
                 .to_string()
         }
         EscalationReason::RequestedHuman => String::new(),
+        EscalationReason::ReplyFailed => return (
+            "replybots could not complete an automated reply",
+            format!(
+                "An automated WhatsApp reply could not be completed. Check the conversation before replying manually.\n\nCustomer: {}\n\nMore: {base_url}/dashboard/conversations\n",
+                format_customer_phone(customer_sender)
+            ),
+        ),
     };
+    let channel_label = inbound_channel.label();
+    let dashboard_url = format!("{base_url}/dashboard");
     let excerpt_block = if preview.is_empty() {
         String::new()
     } else {
@@ -193,22 +321,7 @@ async fn dispatch_email(
          briefly and then go silent.\n\n\
          More: {dashboard_url}\n",
     );
-
-    for recipient in recipients {
-        let outbound = OutboundEmail {
-            from: from_addr.clone(),
-            to: recipient,
-            subject: "replybots needs you on a customer message".into(),
-            text: Some(text.clone()),
-            html: None,
-            reply_to: None,
-            cc: vec![],
-            bcc: vec![],
-            headers: vec![],
-        };
-        send_outbound(env, &outbound).await?;
-    }
-    Ok(())
+    ("replybots needs you on a customer message", text)
 }
 
 pub(crate) struct NotifyWhatsAppConfig {
@@ -513,9 +626,14 @@ fn format_whatsapp_fallback_text(
         base
     };
     let dashboard_url = format!("{base}/dashboard/conversations");
+    let title = if reason == EscalationReason::ReplyFailed {
+        "replybots could not complete an automated reply. Check the conversation before replying manually."
+    } else {
+        "replybots handover alert"
+    };
     if customer_digits.is_empty() {
         format!(
-            "replybots handover alert\n\
+            "{title}\n\
              Bot: {bot}\n\
              Customer: {customer}\n\
              Reason: {reason_label}\n\n\
@@ -523,7 +641,7 @@ fn format_whatsapp_fallback_text(
         )
     } else {
         format!(
-            "replybots handover alert\n\
+            "{title}\n\
              Bot: {bot}\n\
              Customer: {customer}\n\
              Reason: {reason_label}\n\n\
@@ -569,6 +687,25 @@ fn clamp_preview(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_reply_alert_omits_message_body_and_describes_uncertain_delivery() {
+        let (subject, email) = format_email_alert(
+            &Channel::WhatsApp,
+            "919820012345",
+            "private customer message",
+            EscalationReason::ReplyFailed,
+            "https://replybots.io",
+        );
+        assert_eq!(subject, "replybots could not complete an automated reply");
+        assert!(email.contains("Check the conversation before replying manually"));
+        assert!(email.contains("+919820012345"));
+        assert!(!email.contains("private customer message"));
+        assert!(!email.contains("paused"));
+        let (params, _) =
+            format_whatsapp_params("Bakery", "919820012345", EscalationReason::ReplyFailed);
+        assert_eq!(params[2], "Automated reply failed");
+    }
 
     #[test]
     fn clamp_preview_passes_short_text_through() {

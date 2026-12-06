@@ -105,23 +105,50 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     Ok(resp)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplyQueue {
+    Primary,
+    DeadLetter,
+}
+
+fn reply_queue_kind(name: &str) -> Option<ReplyQueue> {
+    match name {
+        "replybots-replies" => Some(ReplyQueue::Primary),
+        "replybots-replies-dlq" => Some(ReplyQueue::DeadLetter),
+        _ => None,
+    }
+}
+
 #[event(queue)]
 async fn queue(message_batch: MessageBatch<()>, env: Env, _ctx: Context) -> Result<()> {
     console_error_panic_hook::set_once();
+    let kind = reply_queue_kind(&message_batch.queue())
+        .ok_or_else(|| Error::from("Unexpected reply queue"))?;
+    let is_dead_letter = kind == ReplyQueue::DeadLetter;
+
     for msg in message_batch.raw_iter() {
-        let job: pipeline::ReplyQueueJob = match serde_wasm_bindgen::from_value(msg.body()) {
-            Ok(job) => job,
-            Err(_) => {
-                console_log!("Invalid reply queue message {}, retrying", msg.id());
-                msg.retry();
+        let job = match serde_wasm_bindgen::from_value(msg.body()) {
+            Ok(job) if pipeline::validate_reply_job(&job).is_ok() => job,
+            _ => {
+                console_log!("Invalid reply queue message {}", msg.id());
+                if is_dead_letter {
+                    msg.ack();
+                } else {
+                    msg.retry();
+                }
                 continue;
             }
         };
-        match pipeline::process_queued_reply(&job, &env).await {
+        let result = if is_dead_letter {
+            pipeline::process_dead_letter_reply(&job, &env).await
+        } else {
+            pipeline::process_queued_reply(&job, &env).await
+        };
+        match result {
             Ok(()) => msg.ack(),
             Err(e) => {
                 console_log!(
-                    "Queued reply failed for batch_id={}, retrying: {:?}",
+                    "Reply queue processing failed for batch_id={} (dead_letter={is_dead_letter}), retrying: {:?}",
                     job.batch_id,
                     e
                 );
@@ -275,6 +302,19 @@ async fn handle_request(req: Request, env: Env, ctx: &Context) -> Result<Respons
 #[cfg(test)]
 mod route_tests {
     use super::*;
+
+    #[test]
+    fn reply_queue_names_select_separate_handlers() {
+        assert_eq!(
+            reply_queue_kind("replybots-replies"),
+            Some(ReplyQueue::Primary)
+        );
+        assert_eq!(
+            reply_queue_kind("replybots-replies-dlq"),
+            Some(ReplyQueue::DeadLetter)
+        );
+        assert_eq!(reply_queue_kind("replybots-replies-preview"), None);
+    }
 
     #[test]
     fn app_routes_include_conversations_handovers_and_single_segment_bot_edit() {
