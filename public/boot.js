@@ -199,7 +199,12 @@
           }
         }
         if (!data || data.type !== 'WA_EMBEDDED_SIGNUP') return;
-        if (data.event === 'FINISH' && data.data) {
+        if (
+          (data.event === 'FINISH' ||
+            data.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING' ||
+            data.event === 'FINISH_ONLY_WABA') &&
+          data.data
+        ) {
           wabaId = data.data.waba_id || '';
           phoneNumberId = data.data.phone_number_id || '';
         }
