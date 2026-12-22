@@ -593,6 +593,8 @@ hero authBusy demo model =
                 Html.a [ Html.Attributes.href "#pricing", class "btn btn-secondary btn-lg" ]
                     [ text "See pricing" ]
             ]
+        , p [ class "hero-nudge" ]
+            [ text "Verified Meta Tech Provider" ]
         ]
 
 
