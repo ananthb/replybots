@@ -46,6 +46,10 @@ jobs:
       - uses: rustsec/audit-check@v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          # RUSTSEC-2026-0543: chrono is marked unmaintained, but it is an
+          # unconditional transitive dependency of worker 0.9.0 (not used
+          # directly by replybots). Remove once workers-rs drops chrono.
+          ignore: RUSTSEC-2026-0543
 
   npm:
     name: npm audit
