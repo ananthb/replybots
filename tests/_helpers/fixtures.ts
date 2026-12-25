@@ -10,6 +10,14 @@ import { test as base, expect } from '@playwright/test';
  * the suite instead of slipping past unnoticed.
  */
 export const test = base.extend<{ consoleErrors: string[] }>({
+  page: async ({ page }, use) => {
+    // Stub Cloudflare Web Analytics so localhost test runs don't phone home or
+    // trigger CORS errors against cloudflareinsights.com/cdn-cgi/rum.
+    await page.route('**/*cloudflareinsights.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/javascript', body: '' }),
+    );
+    await use(page);
+  },
   consoleErrors: async ({ page }, use) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
