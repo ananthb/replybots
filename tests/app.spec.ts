@@ -66,7 +66,9 @@ test.describe('shell', () => {
 
     const tags = [
       ...shell.matchAll(/<link rel="stylesheet"[^>]*>/g),
-      ...shell.matchAll(/<script[^>]*src=[^>]*>/g),
+      // Only same-origin scripts carry SRI hashes; third-party beacons like
+      // static.cloudflareinsights.com/beacon.min.js are unversioned upstream.
+      ...shell.matchAll(/<script[^>]*src="\/[^"]*"[^>]*>/g),
     ].map((m) => m[0]);
 
     expect(tags.length, 'shell should reference assets').toBeGreaterThan(0);
