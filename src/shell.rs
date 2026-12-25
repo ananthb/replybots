@@ -99,7 +99,7 @@ pub fn html() -> String {
 <link rel="icon" href="/favicon-16.png" sizes="16x16">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
-{stylesheets}{scripts}<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;: &quot;7a30b77da70148b68078684be8733771&quot;}"></script>
+{stylesheets}{scripts}<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{{&quot;token&quot;: &quot;7a30b77da70148b68078684be8733771&quot;}}"></script>
 </head>
 <body>
 </body>
