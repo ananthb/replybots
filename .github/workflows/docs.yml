@@ -56,7 +56,6 @@ jobs:
         run: |
           rm -rf docs/book/api
           mv target/doc docs/book/api
-          echo "replybots.dev" > docs/book/CNAME
 
       - uses: actions/configure-pages@v5
 
