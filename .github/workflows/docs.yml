@@ -14,14 +14,19 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
-  group: "docs"
+  group: "pages"
   cancel-in-progress: true
 
 jobs:
   docs:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -47,14 +52,17 @@ jobs:
       - name: Build API documentation
         run: nix develop --command cargo doc --no-deps
 
-      - name: Assemble API docs into mdBook output
+      - name: Assemble site
         run: |
           rm -rf docs/book/api
           mv target/doc docs/book/api
+          echo "replybots.dev" > docs/book/CNAME
 
-      - name: Deploy to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v4
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy docs/book --project-name=replybots-docs
+          path: docs/book
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
