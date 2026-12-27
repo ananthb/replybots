@@ -72,7 +72,6 @@ Handled by `is_app_route` in `src/lib.rs` (plus `/wizard/*`):
 - `/terms`
 - `/privacy`
 - `/data-deletion`
-- `/login`
 - `/wizard`
 - `/dashboard`
 - `/dashboard/bots`

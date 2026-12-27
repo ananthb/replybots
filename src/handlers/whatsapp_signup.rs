@@ -79,7 +79,7 @@ pub async fn handle_whatsapp_signup(
                         "wizard"
                     }
                 }
-                None => "login",
+                None => "",
             };
 
             let params = if !is_post {

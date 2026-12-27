@@ -19,7 +19,6 @@ type Route
     | Terms
     | Privacy
     | DataDeletion
-    | Login
     | Wizard
     | Dashboard
       -- Sub-pages of the signed-in app. Kept as distinct routes rather than
@@ -40,7 +39,6 @@ parser =
         , Parser.map Terms (s "terms")
         , Parser.map Privacy (s "privacy")
         , Parser.map DataDeletion (s "data-deletion")
-        , Parser.map Login (s "login")
         , Parser.map Wizard (s "wizard")
         , Parser.map DashboardBotEdit (s "dashboard" </> s "bots" </> string </> s "edit")
         , Parser.map DashboardBots (s "dashboard" </> s "bots")
@@ -76,9 +74,6 @@ toPath route =
 
         DataDeletion ->
             "/data-deletion"
-
-        Login ->
-            "/login"
 
         Wizard ->
             "/wizard"
