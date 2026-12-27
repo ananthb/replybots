@@ -156,32 +156,34 @@ pub async fn handle_whatsapp_signup(
             };
             let callback_redirect_uri = format!("{base}/whatsapp/signup/callback");
 
-            let token_res = if is_post {
-                match exchange_code(&params.code, &app_id, &app_secret, None).await {
-                    Ok(t) => Ok(t),
-                    Err(_) => {
-                        exchange_code(
-                            &params.code,
-                            &app_id,
-                            &app_secret,
-                            Some(&callback_redirect_uri),
-                        )
-                        .await
+            // Meta's `/oauth/access_token` expects different `redirect_uri` values
+            // depending on how the code was issued:
+            // - JS SDK `FB.login` (General / User access token): explicit empty `redirect_uri=`
+            // - JS SDK `FB.login` (WhatsApp Embedded Signup / System User token): omitted `redirect_uri`
+            // - Full-page OAuth redirect (`GET /whatsapp/signup/callback`): exact callback URL
+            let redirect_candidates: [Option<&str>; 3] = if is_post {
+                [Some(""), None, Some(&callback_redirect_uri)]
+            } else {
+                [Some(&callback_redirect_uri), Some(""), None]
+            };
+
+            let mut token_res: Result<String> = Err(Error::from("Token exchange not attempted"));
+            for candidate in redirect_candidates {
+                match exchange_code(&params.code, &app_id, &app_secret, candidate).await {
+                    Ok(t) => {
+                        token_res = Ok(t);
+                        break;
+                    }
+                    Err(e) => {
+                        console_log!(
+                            "Meta token exchange attempt (redirect_uri={:?}) failed: {:?}",
+                            candidate,
+                            e
+                        );
+                        token_res = Err(e);
                     }
                 }
-            } else {
-                match exchange_code(
-                    &params.code,
-                    &app_id,
-                    &app_secret,
-                    Some(&callback_redirect_uri),
-                )
-                .await
-                {
-                    Ok(t) => Ok(t),
-                    Err(_) => exchange_code(&params.code, &app_id, &app_secret, None).await,
-                }
-            };
+            }
 
             let short_token = match token_res {
                 Ok(t) => t,
