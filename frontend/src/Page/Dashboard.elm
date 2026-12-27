@@ -67,6 +67,7 @@ type alias SettingsForm =
     , history : String
     , handoffEmail : Bool
     , handoffWhatsapp : Bool
+    , whatsappFrequency : String
     , handoffWebPush : Bool
     , locale : String
     , currency : String
@@ -81,6 +82,7 @@ emptySettingsForm =
     , history = ""
     , handoffEmail = False
     , handoffWhatsapp = False
+    , whatsappFrequency = "off"
     , handoffWebPush = True
     , locale = ""
     , currency = ""
@@ -138,6 +140,7 @@ formFromSettings s =
     , history = maybeIntToString s.conversation.maxHistoryMessages
     , handoffEmail = s.notifications.handoffEmail && hasNotificationEmail emails
     , handoffWhatsapp = s.notifications.handoffWhatsapp
+    , whatsappFrequency = s.notifications.whatsappFrequency
     , handoffWebPush = s.notifications.handoffWebPush
     , locale = s.locale
     , currency = s.currency
@@ -315,6 +318,7 @@ type Msg
     | StopAllNotifications
     | SetHandoffEmail Bool
     | SetHandoffWhatsapp Bool
+    | SetWhatsappFrequency String
     | SetHandoffWebPush Bool
     | SaveNotifications
     | SetLocaleField String
@@ -987,6 +991,13 @@ update msg model =
             let
                 form =
                     model.settingsForm
+
+                nextFreq =
+                    if form.whatsappFrequency == "off" || String.isEmpty form.whatsappFrequency then
+                        "instant"
+
+                    else
+                        form.whatsappFrequency
             in
             ( { model
                 | settingsForm =
@@ -994,6 +1005,7 @@ update msg model =
                         | notificationsEnabled = True
                         , handoffEmail = hasNotificationEmail form.emails
                         , handoffWhatsapp = True
+                        , whatsappFrequency = nextFreq
                         , handoffWebPush = True
                     }
               }
@@ -1011,6 +1023,7 @@ update msg model =
                         | notificationsEnabled = False
                         , handoffEmail = False
                         , handoffWhatsapp = False
+                        , whatsappFrequency = "off"
                         , handoffWebPush = False
                     }
               }
@@ -1028,8 +1041,33 @@ update msg model =
             let
                 form =
                     model.settingsForm
+
+                nextFreq =
+                    if not checked then
+                        "off"
+
+                    else if form.whatsappFrequency == "off" || String.isEmpty form.whatsappFrequency then
+                        "instant"
+
+                    else
+                        form.whatsappFrequency
             in
-            ( { model | settingsForm = { form | handoffWhatsapp = checked } }, Cmd.none )
+            ( { model | settingsForm = { form | handoffWhatsapp = checked, whatsappFrequency = nextFreq } }, Cmd.none )
+
+        SetWhatsappFrequency freq ->
+            let
+                form =
+                    model.settingsForm
+            in
+            ( { model
+                | settingsForm =
+                    { form
+                        | whatsappFrequency = freq
+                        , handoffWhatsapp = freq /= "off"
+                    }
+              }
+            , Cmd.none
+            )
 
         SetHandoffWebPush checked ->
             let
@@ -1051,6 +1089,7 @@ update msg model =
                 , handoffEmail = model.settingsForm.handoffEmail && hasNotificationEmail cleanedEmails
                 , emails = cleanedEmails
                 , handoffWhatsapp = model.settingsForm.handoffWhatsapp
+                , whatsappFrequency = model.settingsForm.whatsappFrequency
                 , handoffWebPush = model.settingsForm.handoffWebPush
                 }
                 SavedSettings
@@ -2567,7 +2606,20 @@ notificationsCard model =
                     , onCheck = SetHandoffWhatsapp
                     }
                 , p [ class "hint" ]
-                    [ text "Sends a WhatsApp alert to your connected WhatsApp number(s) with a direct wa.me link to open the customer's chat. Customer message bodies are never included." ]
+                    [ text "Sends WhatsApp notifications to your connected WhatsApp number(s) when chats need attention. Customer message bodies are never included." ]
+                , div [ class "field" ]
+                    [ Html.label [ Html.Attributes.for "whatsapp_frequency" ] [ text "Notification frequency" ]
+                    , Html.select
+                        [ Html.Attributes.id "whatsapp_frequency"
+                        , Html.Attributes.value form.whatsappFrequency
+                        , Html.Events.onInput SetWhatsappFrequency
+                        ]
+                        [ Html.option [ Html.Attributes.value "instant", Html.Attributes.selected (form.whatsappFrequency == "instant") ] [ text "Instant (every handover)" ]
+                        , Html.option [ Html.Attributes.value "hourly", Html.Attributes.selected (form.whatsappFrequency == "hourly") ] [ text "Hourly digest" ]
+                        , Html.option [ Html.Attributes.value "daily", Html.Attributes.selected (form.whatsappFrequency == "daily") ] [ text "Daily digest" ]
+                        , Html.option [ Html.Attributes.value "off", Html.Attributes.selected (form.whatsappFrequency == "off") ] [ text "Off" ]
+                        ]
+                    ]
                 ]
             , div
                 [ classList

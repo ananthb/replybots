@@ -120,6 +120,13 @@ fn reply_queue_kind(name: &str) -> Option<ReplyQueue> {
     }
 }
 
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    console_error_panic_hook::set_once();
+    escalations::run_24h_connect_reminders(&env).await;
+    escalations::run_whatsapp_digests(&env).await;
+}
+
 #[event(queue)]
 async fn queue(message_batch: MessageBatch<()>, env: Env, _ctx: Context) -> Result<()> {
     console_error_panic_hook::set_once();

@@ -23,8 +23,10 @@ use std::collections::HashSet;
 use worker::*;
 
 use crate::email::send::{send_outbound, OutboundEmail};
-use crate::storage::{get_onboarding, get_tenant, list_whatsapp_accounts};
-use crate::types::{Channel, InboundMessage, NotificationConfig, WhatsAppAccount};
+use crate::storage::{get_onboarding, get_tenant, list_whatsapp_accounts, save_onboarding};
+use crate::types::{
+    Channel, InboundMessage, NotificationConfig, NotificationFrequency, WhatsAppAccount,
+};
 
 const PREVIEW_LEN: usize = 200;
 const DEFAULT_PUBLIC_BASE_URL: &str = "https://replybots.io";
@@ -49,13 +51,15 @@ impl EscalationReason {
     }
 }
 
-/// Which outbound escalation channels should fire for a tenant's notification config.
+/// Which outbound escalation channels should fire immediately for a tenant's
+/// notification config. `Hourly` / `Daily` WhatsApp frequencies are batched by
+/// the scheduled cron handler instead of firing immediately.
 pub(crate) fn active_escalation_channels(cfg: &crate::types::NotificationConfig) -> (bool, bool) {
     if !cfg.enabled {
         return (false, false);
     }
     let send_email = cfg.handoff_email;
-    let send_whatsapp = cfg.handoff_whatsapp;
+    let send_whatsapp = cfg.effective_whatsapp_frequency() == NotificationFrequency::Instant;
     (send_email, send_whatsapp)
 }
 
@@ -651,6 +655,437 @@ fn format_whatsapp_fallback_text(
     }
 }
 
+fn resolve_public_base(env: &Env) -> String {
+    env.var("PUBLIC_BASE_URL")
+        .ok()
+        .map(|v| v.to_string().trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_PUBLIC_BASE_URL.to_string())
+}
+
+/// Send the one-shot welcome WhatsApp message after a user successfully
+/// connects their WhatsApp Business number. Never sends more than one
+/// onboarding outcome message per user (`onboarding.connect_notified`).
+pub async fn notify_whatsapp_connected(
+    env: &Env,
+    db: &D1Database,
+    tenant_id: &str,
+    connected_phone: &str,
+) {
+    let Ok(mut onboarding) = get_onboarding(db, tenant_id).await else {
+        return;
+    };
+    if onboarding.connect_notified.is_some() {
+        return;
+    }
+
+    onboarding.connect_notified = Some("connected".to_string());
+    // Default WhatsApp alerts on (instant) for newly connected users unless
+    // they already explicitly chose a frequency.
+    if onboarding.notifications.whatsapp_frequency.is_none()
+        && !onboarding.notifications.handoff_whatsapp
+    {
+        onboarding.notifications.handoff_whatsapp = true;
+        onboarding.notifications.whatsapp_frequency = Some(NotificationFrequency::Instant);
+    }
+    if let Err(e) = save_onboarding(db, tenant_id, &onboarding).await {
+        console_log!("Failed to persist connect_notified for {tenant_id}: {e:?}");
+        return;
+    }
+
+    let Some(cfg) = resolve_notify_whatsapp_config(env) else {
+        return;
+    };
+    let recipient_digits = extract_digits(connected_phone);
+    if recipient_digits.is_empty() {
+        return;
+    }
+
+    let base = resolve_public_base(env);
+    let dashboard_url = format!("{base}/dashboard");
+    let settings_url = format!("{base}/dashboard/settings");
+    let display_phone = format_customer_phone(&recipient_digits);
+    let template_name = crate::whatsapp::DEFAULT_CONNECTED_TEMPLATE_NAME;
+
+    let params = [
+        display_phone.as_str(),
+        dashboard_url.as_str(),
+        settings_url.as_str(),
+    ];
+    let send_res = crate::whatsapp::send_whatsapp_template_message(
+        &cfg.access_token,
+        &cfg.phone_number_id,
+        &recipient_digits,
+        template_name,
+        &cfg.template_lang,
+        &params,
+        None,
+    )
+    .await;
+
+    if let Err(err) = send_res {
+        console_log!("Connected template send failed for {tenant_id}: {err:?}; ensuring template & falling back");
+        if let Some(waba_id) = resolve_notify_waba_id(env, db, &cfg.phone_number_id).await {
+            let payload =
+                crate::whatsapp::connected_template_payload(template_name, &cfg.template_lang);
+            let _ = crate::whatsapp::ensure_whatsapp_template_with_payload(
+                &cfg.access_token,
+                &waba_id,
+                template_name,
+                &payload,
+            )
+            .await;
+        }
+        let fallback_text = format!(
+            "Your WhatsApp number {display_phone} is connected to ReplyBots!\n\n\
+             You'll receive notifications from ReplyBots about new chats needing attention here.\n\n\
+             Dashboard: {dashboard_url}\n\
+             Change notification frequency: {settings_url}"
+        );
+        if let Err(e) = crate::whatsapp::send_whatsapp_message(
+            &cfg.access_token,
+            &cfg.phone_number_id,
+            &recipient_digits,
+            &fallback_text,
+        )
+        .await
+        {
+            console_log!("Connected fallback WhatsApp send failed for {tenant_id}: {e:?}");
+        }
+    }
+}
+
+/// Send the one-shot failure email when a logged-in user fails to connect
+/// their WhatsApp Business number. Never sends more than one onboarding
+/// outcome message per user (`onboarding.connect_notified`).
+pub async fn notify_whatsapp_connect_failed(
+    env: &Env,
+    db: &D1Database,
+    tenant_id: &str,
+    reason: &str,
+) {
+    let Ok(mut onboarding) = get_onboarding(db, tenant_id).await else {
+        return;
+    };
+    if onboarding.connect_notified.is_some() {
+        return;
+    }
+
+    let Ok(Some(tenant)) = get_tenant(db, tenant_id).await else {
+        return;
+    };
+    let recipient = onboarding
+        .notifications
+        .emails
+        .iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .unwrap_or(tenant.email.trim())
+        .to_string();
+    if recipient.is_empty() {
+        return;
+    }
+
+    onboarding.connect_notified = Some("failed".to_string());
+    if let Err(e) = save_onboarding(db, tenant_id, &onboarding).await {
+        console_log!("Failed to persist failed connect_notified for {tenant_id}: {e:?}");
+        return;
+    }
+
+    let domain = env
+        .var("EMAIL_DOMAIN")
+        .ok()
+        .map(|v| v.to_string().trim().to_string())
+        .unwrap_or_default();
+    if domain.is_empty() {
+        return;
+    }
+
+    let base = resolve_public_base(env);
+    let dest = if onboarding.completed {
+        "dashboard"
+    } else {
+        "wizard"
+    };
+    let retry_url = format!("{base}/{dest}");
+    let text = format!(
+        "We couldn't finish connecting your WhatsApp Business number to replybots.\n\n\
+         Reason: {reason}\n\n\
+         Try connecting again here: {retry_url}\n"
+    );
+    if let Err(e) = send_outbound(
+        env,
+        &OutboundEmail {
+            from: format!("noreply@{domain}"),
+            to: recipient,
+            subject: "WhatsApp connection didn't finish on replybots".to_string(),
+            text: Some(text),
+            html: None,
+            reply_to: None,
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            headers: Vec::new(),
+        },
+    )
+    .await
+    {
+        console_log!("Failed to send connect-failed email for {tenant_id}: {e:?}");
+    }
+}
+
+/// Hourly cron job: send one reminder email to users who signed up ≥ 24 hours
+/// ago without connecting a WhatsApp number and haven't been notified yet.
+pub async fn run_24h_connect_reminders(env: &Env) {
+    let Ok(db) = env.d1("DB") else {
+        return;
+    };
+    let domain = env
+        .var("EMAIL_DOMAIN")
+        .ok()
+        .map(|v| v.to_string().trim().to_string())
+        .unwrap_or_default();
+    if domain.is_empty() {
+        return;
+    }
+
+    let rows = match db
+        .prepare(
+            "SELECT u.id, u.email, u.onboarding_json
+             FROM users u
+             LEFT JOIN whatsapp_accounts w ON w.user_id = u.id
+             WHERE w.id IS NULL
+               AND u.email IS NOT NULL
+               AND u.email != ''
+               AND u.created_at <= datetime('now', '-24 hours')
+               AND u.created_at >= datetime('now', '-7 days')
+             LIMIT 50",
+        )
+        .all()
+        .await
+    {
+        Ok(res) => res.results::<serde_json::Value>().unwrap_or_default(),
+        Err(e) => {
+            console_log!("24h reminder query failed: {e:?}");
+            return;
+        }
+    };
+
+    let base = resolve_public_base(env);
+    let wizard_url = format!("{base}/wizard");
+
+    for row in rows {
+        let Some(user_id) = row.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(email) = row
+            .get("email")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let onboarding_str = row
+            .get("onboarding_json")
+            .and_then(|v| v.as_str())
+            .unwrap_or("{}");
+        let mut onboarding: crate::types::OnboardingState =
+            serde_json::from_str(onboarding_str).unwrap_or_default();
+        if onboarding.connect_notified.is_some() {
+            continue;
+        }
+
+        onboarding.connect_notified = Some("reminder_24h".to_string());
+        if let Err(e) = save_onboarding(&db, user_id, &onboarding).await {
+            console_log!("Failed to save reminder_24h for {user_id}: {e:?}");
+            continue;
+        }
+
+        let text = format!(
+            "You're one step away from turning on automatic WhatsApp replies on replybots.\n\n\
+             Connect your WhatsApp Business number here: {wizard_url}\n"
+        );
+        if let Err(e) = send_outbound(
+            env,
+            &OutboundEmail {
+                from: format!("noreply@{domain}"),
+                to: email.to_string(),
+                subject: "Finish connecting your WhatsApp number on replybots".to_string(),
+                text: Some(text),
+                html: None,
+                reply_to: None,
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                headers: Vec::new(),
+            },
+        )
+        .await
+        {
+            console_log!("Failed to send 24h reminder email for {user_id}: {e:?}");
+        }
+    }
+}
+
+/// Check whether an `Hourly` or `Daily` WhatsApp digest is due.
+pub(crate) fn is_digest_due(
+    freq: NotificationFrequency,
+    last_sent_epoch: Option<i64>,
+    now_epoch: i64,
+) -> bool {
+    let min_interval_secs = match freq {
+        NotificationFrequency::Hourly => 55 * 60,
+        NotificationFrequency::Daily => 23 * 3600 + 55 * 60,
+        NotificationFrequency::Instant | NotificationFrequency::Off => return false,
+    };
+    let Some(last) = last_sent_epoch else {
+        return true;
+    };
+    now_epoch.saturating_sub(last) >= min_interval_secs
+}
+
+/// Hourly cron job: send batched WhatsApp digests to users who chose
+/// `Hourly` or `Daily` notification frequency and have chats needing attention.
+pub async fn run_whatsapp_digests(env: &Env) {
+    let Some(cfg) = resolve_notify_whatsapp_config(env) else {
+        return;
+    };
+    let Ok(db) = env.d1("DB") else {
+        return;
+    };
+
+    let rows = match db
+        .prepare(
+            "SELECT DISTINCT u.id, u.onboarding_json
+             FROM users u
+             INNER JOIN whatsapp_accounts w ON w.user_id = u.id
+             LIMIT 200",
+        )
+        .all()
+        .await
+    {
+        Ok(res) => res.results::<serde_json::Value>().unwrap_or_default(),
+        Err(e) => {
+            console_log!("WhatsApp digest query failed: {e:?}");
+            return;
+        }
+    };
+
+    let now_epoch = crate::helpers::now_epoch_secs();
+    let base = resolve_public_base(env);
+    let conversations_url = format!("{base}/dashboard/conversations");
+    let settings_url = format!("{base}/dashboard/settings");
+    let template_name = crate::whatsapp::DEFAULT_DIGEST_TEMPLATE_NAME;
+
+    for row in rows {
+        let Some(user_id) = row.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let onboarding_str = row
+            .get("onboarding_json")
+            .and_then(|v| v.as_str())
+            .unwrap_or("{}");
+        let mut onboarding: crate::types::OnboardingState =
+            serde_json::from_str(onboarding_str).unwrap_or_default();
+        if !onboarding.notifications.enabled {
+            continue;
+        }
+        let freq = onboarding.notifications.effective_whatsapp_frequency();
+        if !is_digest_due(
+            freq,
+            onboarding.notifications.last_whatsapp_digest_at,
+            now_epoch,
+        ) {
+            continue;
+        }
+
+        let Ok(page) = crate::storage::list_conversations(&db, user_id, false, 0, 100).await else {
+            continue;
+        };
+        if page.pending_handovers == 0 {
+            continue;
+        }
+
+        let Ok(accounts) = list_whatsapp_accounts(&db, user_id).await else {
+            continue;
+        };
+        let (recipients, _) =
+            collect_whatsapp_recipients(&accounts, &cfg.phone_number_id, None, "");
+        if recipients.is_empty() {
+            continue;
+        }
+
+        let freq_label = freq.as_str();
+        let pending_str = page.pending_handovers.to_string();
+        let active_str = page.total.to_string();
+        let params = [
+            freq_label,
+            pending_str.as_str(),
+            active_str.as_str(),
+            conversations_url.as_str(),
+            settings_url.as_str(),
+        ];
+
+        let mut ensured = false;
+        let mut sent_any = false;
+        for recipient in &recipients {
+            let res = crate::whatsapp::send_whatsapp_template_message(
+                &cfg.access_token,
+                &cfg.phone_number_id,
+                recipient,
+                template_name,
+                &cfg.template_lang,
+                &params,
+                None,
+            )
+            .await;
+            match res {
+                Ok(()) => sent_any = true,
+                Err(_) => {
+                    if !ensured {
+                        ensured = true;
+                        if let Some(waba_id) =
+                            resolve_notify_waba_id(env, &db, &cfg.phone_number_id).await
+                        {
+                            let payload = crate::whatsapp::digest_template_payload(
+                                template_name,
+                                &cfg.template_lang,
+                            );
+                            let _ = crate::whatsapp::ensure_whatsapp_template_with_payload(
+                                &cfg.access_token,
+                                &waba_id,
+                                template_name,
+                                &payload,
+                            )
+                            .await;
+                        }
+                    }
+                    let fallback = format!(
+                        "ReplyBots {freq_label} update: {pending_str} chat(s) need attention ({active_str} active).\n\n\
+                         Conversations: {conversations_url}\n\
+                         Notification settings: {settings_url}"
+                    );
+                    if crate::whatsapp::send_whatsapp_message(
+                        &cfg.access_token,
+                        &cfg.phone_number_id,
+                        recipient,
+                        &fallback,
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        sent_any = true;
+                    }
+                }
+            }
+        }
+
+        if sent_any {
+            onboarding.notifications.last_whatsapp_digest_at = Some(now_epoch);
+            let _ = save_onboarding(&db, user_id, &onboarding).await;
+        }
+    }
+}
+
 /// Cloud API cannot message its own number; skip a recipient when the sender
 /// account is the same WhatsApp account and the digits match.
 fn should_skip_self_recipient(
@@ -845,6 +1280,7 @@ mod tests {
             emails: vec!["owner@example.com".to_string()],
             handoff_whatsapp: true,
             handoff_web_push: true,
+            ..Default::default()
         };
         assert_eq!(active_escalation_channels(&disabled), (false, false));
 
@@ -860,7 +1296,46 @@ mod tests {
             emails: vec![],
             handoff_whatsapp: true,
             handoff_web_push: true,
+            ..Default::default()
         };
         assert_eq!(active_escalation_channels(&whatsapp_only), (false, true));
+
+        let hourly_digest = crate::types::NotificationConfig {
+            enabled: true,
+            handoff_email: false,
+            emails: vec![],
+            handoff_whatsapp: true,
+            whatsapp_frequency: Some(NotificationFrequency::Hourly),
+            ..Default::default()
+        };
+        assert_eq!(active_escalation_channels(&hourly_digest), (false, false));
+    }
+
+    #[test]
+    fn digest_due_respects_hourly_and_daily_intervals() {
+        let now = 1_800_000_000;
+        assert!(!is_digest_due(NotificationFrequency::Instant, None, now));
+        assert!(!is_digest_due(NotificationFrequency::Off, None, now));
+        assert!(is_digest_due(NotificationFrequency::Hourly, None, now));
+        assert!(!is_digest_due(
+            NotificationFrequency::Hourly,
+            Some(now - 30 * 60),
+            now
+        ));
+        assert!(is_digest_due(
+            NotificationFrequency::Hourly,
+            Some(now - 60 * 60),
+            now
+        ));
+        assert!(!is_digest_due(
+            NotificationFrequency::Daily,
+            Some(now - 12 * 3600),
+            now
+        ));
+        assert!(is_digest_due(
+            NotificationFrequency::Daily,
+            Some(now - 24 * 3600),
+            now
+        ));
     }
 }

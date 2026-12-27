@@ -1,6 +1,8 @@
 use worker::*;
 
 pub const DEFAULT_HANDOVER_TEMPLATE_NAME: &str = "replybots_handover_alert";
+pub const DEFAULT_CONNECTED_TEMPLATE_NAME: &str = "replybots_connected";
+pub const DEFAULT_DIGEST_TEMPLATE_NAME: &str = "replybots_digest";
 pub const DEFAULT_HANDOVER_TEMPLATE_LANG: &str = "en";
 
 #[derive(Debug)]
@@ -181,6 +183,74 @@ fn find_existing_template_status(body: &serde_json::Value, template_name: &str) 
     })
 }
 
+/// Build the Meta Graph API payload for creating the Utility onboarding
+/// connected welcome template (`POST /{waba_id}/message_templates`).
+pub fn connected_template_payload(template_name: &str, lang: &str) -> serde_json::Value {
+    let name = if template_name.trim().is_empty() {
+        DEFAULT_CONNECTED_TEMPLATE_NAME
+    } else {
+        template_name.trim()
+    };
+    let language = if lang.trim().is_empty() {
+        DEFAULT_HANDOVER_TEMPLATE_LANG
+    } else {
+        lang.trim()
+    };
+    serde_json::json!({
+        "name": name,
+        "language": language,
+        "category": "UTILITY",
+        "components": [
+            {
+                "type": "BODY",
+                "text": "Your WhatsApp number {{1}} is connected to ReplyBots. You'll receive notifications about new chats needing attention here. Dashboard: {{2}} — Notification frequency settings: {{3}}",
+                "example": {
+                    "body_text": [[
+                        "+91 63692 83760",
+                        "https://replybots.io/dashboard",
+                        "https://replybots.io/dashboard/settings"
+                    ]]
+                }
+            }
+        ]
+    })
+}
+
+/// Build the Meta Graph API payload for creating the Utility digest template
+/// (`POST /{waba_id}/message_templates`).
+pub fn digest_template_payload(template_name: &str, lang: &str) -> serde_json::Value {
+    let name = if template_name.trim().is_empty() {
+        DEFAULT_DIGEST_TEMPLATE_NAME
+    } else {
+        template_name.trim()
+    };
+    let language = if lang.trim().is_empty() {
+        DEFAULT_HANDOVER_TEMPLATE_LANG
+    } else {
+        lang.trim()
+    };
+    serde_json::json!({
+        "name": name,
+        "language": language,
+        "category": "UTILITY",
+        "components": [
+            {
+                "type": "BODY",
+                "text": "ReplyBots {{1}} update: {{2}} chat(s) need attention ({{3}} active). Open conversations: {{4}} — Notification settings: {{5}}",
+                "example": {
+                    "body_text": [[
+                        "hourly",
+                        "2",
+                        "5",
+                        "https://replybots.io/dashboard/conversations",
+                        "https://replybots.io/dashboard/settings"
+                    ]]
+                }
+            }
+        ]
+    })
+}
+
 /// Ensure the Utility handover alert template exists on the given WABA.
 ///
 /// Checks `GET /{waba_id}/message_templates?name={template_name}` first and
@@ -203,7 +273,19 @@ pub async fn ensure_whatsapp_template(
     } else {
         lang.trim()
     };
+    let payload = handover_alert_template_payload(name, language);
+    ensure_whatsapp_template_with_payload(access_token, waba_id, name, &payload).await
+}
 
+/// Ensure any Utility template exists on the given WABA, creating it with
+/// `payload` when absent.
+pub async fn ensure_whatsapp_template_with_payload(
+    access_token: &str,
+    waba_id: &str,
+    template_name: &str,
+    payload: &serde_json::Value,
+) -> Result<String> {
+    let name = template_name.trim();
     let get_url = format!(
         "https://graph.facebook.com/{}/{}/message_templates?name={}",
         crate::META_API_VERSION,
@@ -232,7 +314,6 @@ pub async fn ensure_whatsapp_template(
         crate::META_API_VERSION,
         waba_id.trim()
     );
-    let payload = handover_alert_template_payload(name, language);
     let post_headers = Headers::new();
     post_headers.set("Authorization", &format!("Bearer {}", access_token))?;
     post_headers.set("Content-Type", "application/json")?;

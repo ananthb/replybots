@@ -553,6 +553,38 @@ pub struct BusinessInfo {
     pub pincode: String,
 }
 
+/// How often WhatsApp admin notifications are delivered.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationFrequency {
+    #[default]
+    Instant,
+    Hourly,
+    Daily,
+    Off,
+}
+
+impl NotificationFrequency {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NotificationFrequency::Instant => "instant",
+            NotificationFrequency::Hourly => "hourly",
+            NotificationFrequency::Daily => "daily",
+            NotificationFrequency::Off => "off",
+        }
+    }
+
+    pub fn from_wire(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "instant" => Some(NotificationFrequency::Instant),
+            "hourly" => Some(NotificationFrequency::Hourly),
+            "daily" => Some(NotificationFrequency::Daily),
+            "off" => Some(NotificationFrequency::Off),
+            _ => None,
+        }
+    }
+}
+
 /// Where a human handoff is announced.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct NotificationConfig {
@@ -564,8 +596,27 @@ pub struct NotificationConfig {
     pub emails: Vec<String>,
     #[serde(default)]
     pub handoff_whatsapp: bool,
+    #[serde(default)]
+    pub whatsapp_frequency: Option<NotificationFrequency>,
+    #[serde(default)]
+    pub last_whatsapp_digest_at: Option<i64>,
     #[serde(default = "default_true")]
     pub handoff_web_push: bool,
+}
+
+impl NotificationConfig {
+    /// Resolve the effective WhatsApp notification frequency, staying
+    /// backwards-compatible with legacy records that only set `handoff_whatsapp`.
+    pub fn effective_whatsapp_frequency(&self) -> NotificationFrequency {
+        if !self.handoff_whatsapp {
+            return NotificationFrequency::Off;
+        }
+        match self.whatsapp_frequency {
+            Some(NotificationFrequency::Off) => NotificationFrequency::Off,
+            Some(freq) => freq,
+            None => NotificationFrequency::Instant,
+        }
+    }
 }
 
 impl Default for NotificationConfig {
@@ -575,6 +626,8 @@ impl Default for NotificationConfig {
             handoff_email: true,
             emails: Vec::new(),
             handoff_whatsapp: false,
+            whatsapp_frequency: None,
+            last_whatsapp_digest_at: None,
             handoff_web_push: true,
         }
     }
@@ -644,6 +697,10 @@ pub struct OnboardingState {
     pub default_wait_seconds: f64,
     #[serde(default)]
     pub completed: bool,
+    /// Records the one-shot onboarding connection notice (`"connected"`,
+    /// `"failed"`, or `"reminder_24h"`) so each user receives at most one.
+    #[serde(default)]
+    pub connect_notified: Option<String>,
 }
 
 impl Default for OnboardingState {
@@ -656,6 +713,7 @@ impl Default for OnboardingState {
             profile_safety: SafetyState::default(),
             default_wait_seconds: default_wait_seconds(),
             completed: false,
+            connect_notified: None,
         }
     }
 }
@@ -1063,6 +1121,7 @@ mod tests {
             emails: vec!["owner@example.com".to_string()],
             handoff_whatsapp: true,
             handoff_web_push: false,
+            ..Default::default()
         };
         let encoded = serde_json::to_string(&custom).unwrap();
         let round_trip: NotificationConfig = serde_json::from_str(&encoded).unwrap();

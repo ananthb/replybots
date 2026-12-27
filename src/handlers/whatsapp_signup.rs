@@ -428,13 +428,22 @@ pub async fn handle_whatsapp_signup(
                                 existing
                             }
                             Some(_) => {
+                                if is_logged_in && !login_only {
+                                    crate::escalations::notify_whatsapp_connect_failed(
+                                        &env,
+                                        &db,
+                                        &tenant_id,
+                                        "That WhatsApp phone number is already connected to another account.",
+                                    )
+                                    .await;
+                                }
                                 return fail(
-                                wants_json,
-                                err_destination,
-                                "phone_in_use",
-                                "That WhatsApp phone number is already connected to another account.",
-                                409,
-                            );
+                                    wants_json,
+                                    err_destination,
+                                    "phone_in_use",
+                                    "That WhatsApp phone number is already connected to another account.",
+                                    409,
+                                );
                             }
                             None => {
                                 let onboarding =
@@ -462,6 +471,13 @@ pub async fn handle_whatsapp_signup(
                                 created
                             }
                         };
+                        crate::escalations::notify_whatsapp_connected(
+                            &env,
+                            &db,
+                            &tenant_id,
+                            &account.phone_number,
+                        )
+                        .await;
                         Some(SignupAccountView {
                             id: account.id,
                             name: account.name,
@@ -472,6 +488,12 @@ pub async fn handle_whatsapp_signup(
                     }
                     Err((code, msg)) => {
                         if is_logged_in {
+                            if !login_only {
+                                crate::escalations::notify_whatsapp_connect_failed(
+                                    &env, &db, &tenant_id, msg,
+                                )
+                                .await;
+                            }
                             return fail(wants_json, err_destination, code, msg, 400);
                         }
                         None

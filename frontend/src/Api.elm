@@ -1063,6 +1063,7 @@ type alias NotificationSettings =
     , handoffEmail : Bool
     , emails : List String
     , handoffWhatsapp : Bool
+    , whatsappFrequency : String
     , handoffWebPush : Bool
     , whatsappNotifyAvailable : Bool
     }
@@ -1135,6 +1136,7 @@ saveNotifications :
     , handoffEmail : Bool
     , emails : List String
     , handoffWhatsapp : Bool
+    , whatsappFrequency : String
     , handoffWebPush : Bool
     }
     -> (Data SettingsView -> msg)
@@ -1148,6 +1150,7 @@ saveNotifications notifications =
                     , ( "handoff_email", E.bool notifications.handoffEmail )
                     , ( "emails", E.list E.string notifications.emails )
                     , ( "handoff_whatsapp", E.bool notifications.handoffWhatsapp )
+                    , ( "whatsapp_frequency", E.string notifications.whatsappFrequency )
                     , ( "handoff_web_push", E.bool notifications.handoffWebPush )
                     ]
               )
@@ -1191,11 +1194,12 @@ settingsDecoder =
 
 notificationsDecoder : Decoder NotificationSettings
 notificationsDecoder =
-    D.map6 NotificationSettings
+    D.map7 NotificationSettings
         (withDefault True (D.field "enabled" D.bool))
         (D.field "handoff_email" D.bool)
         (withDefault [] (D.field "emails" (D.list D.string)))
         (withDefault False (D.field "handoff_whatsapp" D.bool))
+        (withDefault "off" (D.field "whatsapp_frequency" D.string))
         (withDefault True (D.field "handoff_web_push" D.bool))
         (withDefault False (D.field "whatsapp_notify_available" D.bool))
 
