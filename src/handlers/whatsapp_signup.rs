@@ -131,7 +131,8 @@ pub async fn handle_whatsapp_signup(
                 );
             }
 
-            if params.code.is_empty() {
+            let has_embedded_ids = params.waba_id.is_some() || params.phone_number_id.is_some();
+            if params.code.is_empty() && !(is_logged_in && has_embedded_ids) {
                 return fail(
                     wants_json,
                     err_destination,
@@ -170,53 +171,67 @@ pub async fn handle_whatsapp_signup(
             };
             let callback_redirect_uri = format!("{base}/whatsapp/signup/callback");
 
-            // Meta's `/oauth/access_token` expects different `redirect_uri` values
-            // depending on how the code was issued:
-            // - JS SDK `FB.login` (General / User access token): explicit empty `redirect_uri=`
-            // - JS SDK `FB.login` (WhatsApp Embedded Signup / System User token): omitted `redirect_uri`
-            // - Full-page OAuth redirect (`GET /whatsapp/signup/callback`): exact callback URL
-            let redirect_candidates: [Option<&str>; 3] = if is_post {
-                [Some(""), None, Some(&callback_redirect_uri)]
+            let user_token = if params.code.is_empty() {
+                String::new()
             } else {
-                [Some(&callback_redirect_uri), Some(""), None]
-            };
+                // Meta's `/oauth/access_token` expects different `redirect_uri` values
+                // depending on how the code was issued:
+                // - JS SDK `FB.login` (General / User access token): explicit empty `redirect_uri=`
+                // - JS SDK `FB.login` (WhatsApp Embedded Signup / System User token): omitted `redirect_uri`
+                // - Full-page OAuth redirect (`GET /whatsapp/signup/callback`): exact callback URL
+                let redirect_candidates: [Option<&str>; 3] = if is_post {
+                    [Some(""), None, Some(&callback_redirect_uri)]
+                } else {
+                    [Some(&callback_redirect_uri), Some(""), None]
+                };
 
-            let mut token_res: Result<String> = Err(Error::from("Token exchange not attempted"));
-            for candidate in redirect_candidates {
-                match exchange_code(&params.code, &app_id, &app_secret, candidate).await {
-                    Ok(t) => {
-                        token_res = Ok(t);
-                        break;
+                let mut token_res: Result<String> =
+                    Err(Error::from("Token exchange not attempted"));
+                for candidate in redirect_candidates {
+                    match exchange_code(&params.code, &app_id, &app_secret, candidate).await {
+                        Ok(t) => {
+                            token_res = Ok(t);
+                            break;
+                        }
+                        Err(e) => {
+                            console_log!(
+                                "Meta token exchange attempt (redirect_uri={:?}) failed: {:?}",
+                                candidate,
+                                e
+                            );
+                            token_res = Err(e);
+                        }
+                    }
+                }
+
+                match token_res {
+                    Ok(short_token) => {
+                        exchange_for_long_lived_token(&short_token, &app_id, &app_secret)
+                            .await
+                            .unwrap_or(short_token)
                     }
                     Err(e) => {
-                        console_log!(
-                            "Meta token exchange attempt (redirect_uri={:?}) failed: {:?}",
-                            candidate,
-                            e
-                        );
-                        token_res = Err(e);
+                        console_log!("WhatsApp signup token exchange failed: {:?}", e);
+                        if is_logged_in && has_embedded_ids && !platform_token.trim().is_empty() {
+                            String::new()
+                        } else {
+                            return fail(
+                                wants_json,
+                                err_destination,
+                                "token_exchange_failed",
+                                "Could not exchange Meta authorization code.",
+                                502,
+                            );
+                        }
                     }
                 }
-            }
-
-            let short_token = match token_res {
-                Ok(t) => t,
-                Err(e) => {
-                    console_log!("WhatsApp signup token exchange failed: {:?}", e);
-                    return fail(
-                        wants_json,
-                        err_destination,
-                        "token_exchange_failed",
-                        "Could not exchange Meta authorization code.",
-                        502,
-                    );
-                }
             };
-            let user_token = exchange_for_long_lived_token(&short_token, &app_id, &app_secret)
-                .await
-                .unwrap_or(short_token);
 
-            let meta_user = fetch_meta_user(&user_token).await;
+            let meta_user = if user_token.trim().is_empty() {
+                None
+            } else {
+                fetch_meta_user(&user_token).await
+            };
             let tenant_id = match logged_in_tenant.clone() {
                 Some(tid) => {
                     // Best-effort: persist `tenants.facebook_id` so `POST /data-deletion`
