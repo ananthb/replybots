@@ -6,7 +6,7 @@ use worker::*;
 
 use crate::locale::Currency;
 use crate::storage;
-use crate::types::{ConversationConfig, NotificationConfig};
+use crate::types::{ConversationConfig, NotificationConfig, NotificationFrequency};
 
 const IDLE_GAP_RANGE: (u32, u32) = (5, 24 * 60);
 const HANDOFF_COOLDOWN_RANGE: (u32, u32) = (5, 24 * 60);
@@ -35,6 +35,7 @@ struct NotificationsView {
     handoff_email: bool,
     emails: Vec<String>,
     handoff_whatsapp: bool,
+    whatsapp_frequency: String,
     handoff_web_push: bool,
     whatsapp_notify_available: bool,
 }
@@ -327,8 +328,30 @@ fn apply_notifications(
         }
         next_emails = Some(cleaned);
     }
-    if let Some(v) = patch.get("handoff_whatsapp").and_then(|v| v.as_bool()) {
+    if let Some(raw_freq) = patch.get("whatsapp_frequency") {
+        let freq_str = raw_freq.as_str().unwrap_or("");
+        let Some(freq) = NotificationFrequency::from_wire(freq_str) else {
+            return Err(
+                "Invalid WhatsApp notification frequency. Pick instant, hourly, daily, or off."
+                    .to_string(),
+            );
+        };
+        next.whatsapp_frequency = Some(freq);
+        next.handoff_whatsapp = freq != NotificationFrequency::Off;
+        changed = true;
+        if next.handoff_whatsapp {
+            enabled_whatsapp_notify = true;
+        }
+    } else if let Some(v) = patch.get("handoff_whatsapp").and_then(|v| v.as_bool()) {
         next.handoff_whatsapp = v;
+        if !v {
+            next.whatsapp_frequency = Some(NotificationFrequency::Off);
+        } else if matches!(
+            next.whatsapp_frequency,
+            None | Some(NotificationFrequency::Off)
+        ) {
+            next.whatsapp_frequency = Some(NotificationFrequency::Instant);
+        }
         changed = true;
         if v {
             enabled_whatsapp_notify = true;
@@ -414,6 +437,10 @@ fn view(
             handoff_email,
             emails,
             handoff_whatsapp: notifications.handoff_whatsapp,
+            whatsapp_frequency: notifications
+                .effective_whatsapp_frequency()
+                .as_str()
+                .to_string(),
             handoff_web_push: notifications.handoff_web_push,
             whatsapp_notify_available,
         },
@@ -487,6 +514,7 @@ mod tests {
             emails: vec!["owner@example.com".to_string()],
             handoff_whatsapp: true,
             handoff_web_push: false,
+            ..Default::default()
         };
         let rendered = view(
             "owner@example.com",
