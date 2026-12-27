@@ -32,6 +32,7 @@ Default values in `wrangler.toml`:
 | `EMAIL_DOMAIN` | Domain outbound handoff emails are sent from, e.g. replybots.io | `src/escalations.rs` |
 | `ENVIRONMENT` | Runtime variable | `src/pipeline.rs`, `src/preview_replies.rs` |
 | `META_APP_ID` | Meta app ID (WhatsApp Embedded Signup) | `src/api/whatsapp.rs`, `src/handlers/whatsapp_signup.rs` |
+| `META_LOGIN_CONFIG_ID` | Meta General Login for Business config ID (Sign in) | `src/api/whatsapp.rs` |
 | `NOTIFY_WHATSAPP_PHONE_NUMBER_ID` | Dedicated sender Phone Number ID for WhatsApp admin alerts (optional; no-op when unset) | `src/api/settings.rs`, `src/escalations.rs` |
 | `NOTIFY_WHATSAPP_TEMPLATE_LANG` | Template language code (optional, default "en") | `src/escalations.rs` |
 | `NOTIFY_WHATSAPP_TEMPLATE_NAME` | Approved Meta Utility template name for admin alerts (optional, default "replybots_handover_alert") | `src/escalations.rs` |

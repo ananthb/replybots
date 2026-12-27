@@ -100,6 +100,7 @@ ENVIRONMENT = "production"
 # Required / optional runtime vars:
 #   PUBLIC_BASE_URL            Primary site URL, e.g. https://replybots.io
 #   META_APP_ID                Meta app ID (WhatsApp Embedded Signup)
+#   META_LOGIN_CONFIG_ID       Meta General Login for Business config ID (Sign in)
 #   WHATSAPP_SIGNUP_CONFIG_ID  Meta Embedded Signup config ID
 #   RAZORPAY_KEY_ID            Razorpay key ID
 #   EMAIL_DOMAIN               Domain outbound handoff emails are sent from, e.g. replybots.io

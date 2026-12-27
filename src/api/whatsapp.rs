@@ -140,19 +140,45 @@ pub struct SignupView {
 }
 
 impl SignupView {
+    /// Resolve Meta Embedded Signup config for connecting a WhatsApp Business number
+    /// (`/api/wizard` and `/api/whatsapp`).
     pub async fn resolve(
         env: &Env,
         db: &D1Database,
         tenant_id: &str,
     ) -> Result<Option<SignupView>> {
-        let app_id = env
-            .var("META_APP_ID")
+        let config_id = env
+            .var("WHATSAPP_SIGNUP_CONFIG_ID")
             .map(|v| v.to_string())
             .unwrap_or_default()
             .trim()
             .to_string();
+        Self::resolve_with_config(env, db, tenant_id, config_id).await
+    }
+
+    /// Resolve Meta Sign-in config (`/auth/whatsapp/start`).
+    ///
+    /// Uses `META_LOGIN_CONFIG_ID` (a General Facebook Login for Business
+    /// configuration) rather than `WHATSAPP_SIGNUP_CONFIG_ID` so returning users
+    /// are never sent back into the WhatsApp Embedded Signup linking flow.
+    pub async fn resolve_login(env: &Env, db: &D1Database) -> Result<Option<SignupView>> {
         let config_id = env
-            .var("WHATSAPP_SIGNUP_CONFIG_ID")
+            .var("META_LOGIN_CONFIG_ID")
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        Self::resolve_with_config(env, db, "", config_id).await
+    }
+
+    async fn resolve_with_config(
+        env: &Env,
+        db: &D1Database,
+        tenant_id: &str,
+        config_id: String,
+    ) -> Result<Option<SignupView>> {
+        let app_id = env
+            .var("META_APP_ID")
             .map(|v| v.to_string())
             .unwrap_or_default()
             .trim()

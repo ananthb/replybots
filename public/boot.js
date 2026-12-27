@@ -196,6 +196,9 @@
         settled = true;
         cleanup();
         var redirectUri = window.location.origin + '/whatsapp/signup/callback';
+        var fallbackScope = isLogin
+          ? 'public_profile'
+          : 'whatsapp_business_management,whatsapp_business_messaging';
         var url =
           'https://www.facebook.com/v21.0/dialog/oauth' +
           '?client_id=' + encodeURIComponent(opts.appId) +
@@ -204,7 +207,7 @@
           '&override_default_response_type=true' +
           (opts.configId
             ? '&config_id=' + encodeURIComponent(opts.configId)
-            : '&scope=' + encodeURIComponent('whatsapp_business_management,whatsapp_business_messaging')) +
+            : '&scope=' + encodeURIComponent(fallbackScope)) +
           '&state=' + encodeURIComponent(opts.state);
         window.location.assign(url);
       }
@@ -279,7 +282,9 @@
           if (opts.configId) {
             loginOpts.config_id = opts.configId;
           } else {
-            loginOpts.scope = 'whatsapp_business_management,whatsapp_business_messaging';
+            loginOpts.scope = isLogin
+              ? 'public_profile'
+              : 'whatsapp_business_management,whatsapp_business_messaging';
           }
 
           // Recover if the popup is blocked or closed after a Meta error
