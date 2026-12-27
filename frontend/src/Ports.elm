@@ -60,12 +60,13 @@ type alias PaymentOutcome =
 port paymentOutcome : (PaymentOutcome -> msg) -> Sub msg
 
 
-{-| Launch Meta's Embedded Signup JS SDK popup for WhatsApp Business.
+{-| Launch Meta's JS SDK popup for either returning-user sign-in (`mode = "login"`)
+or WhatsApp Business Embedded Signup (`mode = "signup"`).
 
 Success, cancellation, or error comes back through [`metaSignupOutcome`].
 
 -}
-port openMetaSignup : { appId : String, configId : String, state : String } -> Cmd msg
+port openMetaSignup : { appId : String, configId : String, state : String, mode : String } -> Cmd msg
 
 
 port metaSignupOutcome : (E.Value -> msg) -> Sub msg

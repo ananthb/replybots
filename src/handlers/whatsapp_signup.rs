@@ -12,6 +12,7 @@ struct SignupParams {
     state: String,
     phone_number_id: Option<String>,
     waba_id: Option<String>,
+    login_only: bool,
 }
 
 #[derive(Serialize)]
@@ -259,180 +260,190 @@ pub async fn handle_whatsapp_signup(
                 }
             };
 
-            let app_token = if !app_id.trim().is_empty() && !app_secret.trim().is_empty() {
-                format!("{}|{}", app_id.trim(), app_secret.trim())
+            let account_view = if params.login_only && !is_logged_in {
+                None
             } else {
-                String::new()
-            };
-
-            let mut tenant_supplied_waba = params.waba_id.clone().filter(|s| !s.is_empty());
-            let mut pre_discovered_phone: Option<(String, String)> = None;
-            if tenant_supplied_waba.is_none() {
-                let discovered_wabas = discover_all_wabas_from_token(&user_token, &app_token).await;
-                if discovered_wabas.len() > 1 {
-                    let (chosen_waba, chosen_phone) = select_best_waba(
-                        &discovered_wabas,
-                        params.phone_number_id.as_deref(),
-                        &user_token,
-                        &platform_token,
-                    )
-                    .await;
-                    tenant_supplied_waba = Some(chosen_waba);
-                    pre_discovered_phone = chosen_phone;
+                let app_token = if !app_id.trim().is_empty() && !app_secret.trim().is_empty() {
+                    format!("{}|{}", app_id.trim(), app_secret.trim())
                 } else {
-                    tenant_supplied_waba = discovered_wabas.into_iter().next();
-                }
-            }
-            let effective_waba_id = tenant_supplied_waba.clone().unwrap_or(fallback_waba_id);
-
-            if !effective_waba_id.is_empty() {
-                let mut subscribed = false;
-                if !user_token.trim().is_empty() {
-                    subscribed = subscribe_waba_app(&effective_waba_id, &user_token).await;
-                }
-                if !subscribed && !platform_token.trim().is_empty() && platform_token != user_token
-                {
-                    let _ = subscribe_waba_app(&effective_waba_id, &platform_token).await;
-                }
-            }
-
-            let resolved_phone = if let Some(pnid) = params.phone_number_id {
-                let mut found = if !user_token.trim().is_empty() {
-                    get_phone_number_details(&effective_waba_id, &pnid, &user_token)
-                        .await
-                        .ok()
-                        .flatten()
-                } else {
-                    None
+                    String::new()
                 };
-                if found.is_none() && !platform_token.trim().is_empty() {
-                    found = get_phone_number_details(&effective_waba_id, &pnid, &platform_token)
-                        .await
-                        .ok()
-                        .flatten();
-                }
-                match found {
-                    Some((display_phone, _)) => Ok((display_phone, pnid)),
-                    None => Err((
-                        "phone_not_found",
-                        "Could not verify that WhatsApp phone number.",
-                    )),
-                }
-            } else if effective_waba_id.is_empty() {
-                Err(("missing_waba", "Missing WhatsApp Business Account ID."))
-            } else {
-                let mut found = pre_discovered_phone;
-                if found.is_none() && !user_token.trim().is_empty() {
-                    found = discover_new_phone(&effective_waba_id, &user_token)
-                        .await
-                        .ok()
-                        .flatten();
-                }
-                if found.is_none() && !platform_token.trim().is_empty() {
-                    found = discover_new_phone(&effective_waba_id, &platform_token)
-                        .await
-                        .ok()
-                        .flatten();
-                }
-                match found {
-                    Some(result) => Ok(result),
-                    None => Err((
-                        "no_phone_numbers",
-                        "No WhatsApp phone numbers found on that account.",
-                    )),
-                }
-            };
 
-            let account_view = match resolved_phone {
-                Ok((phone_number, phone_number_id)) => {
-                    if !phone_number_id.is_empty() {
-                        let mut registered = false;
-                        if !user_token.trim().is_empty() {
-                            registered = register_phone_number(&phone_number_id, &user_token).await;
-                        }
-                        if !registered
-                            && !platform_token.trim().is_empty()
-                            && platform_token != user_token
-                        {
-                            let _ = register_phone_number(&phone_number_id, &platform_token).await;
-                        }
+                let mut tenant_supplied_waba = params.waba_id.clone().filter(|s| !s.is_empty());
+                let mut pre_discovered_phone: Option<(String, String)> = None;
+                if tenant_supplied_waba.is_none() {
+                    let discovered_wabas =
+                        discover_all_wabas_from_token(&user_token, &app_token).await;
+                    if discovered_wabas.len() > 1 {
+                        let (chosen_waba, chosen_phone) = select_best_waba(
+                            &discovered_wabas,
+                            params.phone_number_id.as_deref(),
+                            &user_token,
+                            &platform_token,
+                        )
+                        .await;
+                        tenant_supplied_waba = Some(chosen_waba);
+                        pre_discovered_phone = chosen_phone;
+                    } else {
+                        tenant_supplied_waba = discovered_wabas.into_iter().next();
                     }
-                    let waba_opt = if effective_waba_id.is_empty() {
-                        None
+                }
+                let effective_waba_id = tenant_supplied_waba.clone().unwrap_or(fallback_waba_id);
+
+                if !effective_waba_id.is_empty() {
+                    let mut subscribed = false;
+                    if !user_token.trim().is_empty() {
+                        subscribed = subscribe_waba_app(&effective_waba_id, &user_token).await;
+                    }
+                    if !subscribed
+                        && !platform_token.trim().is_empty()
+                        && platform_token != user_token
+                    {
+                        let _ = subscribe_waba_app(&effective_waba_id, &platform_token).await;
+                    }
+                }
+
+                let resolved_phone = if let Some(pnid) = params.phone_number_id {
+                    let mut found = if !user_token.trim().is_empty() {
+                        get_phone_number_details(&effective_waba_id, &pnid, &user_token)
+                            .await
+                            .ok()
+                            .flatten()
                     } else {
-                        Some(effective_waba_id)
-                    };
-                    let token_opt = if user_token.trim().is_empty() {
                         None
-                    } else {
-                        Some(user_token.trim().to_string())
                     };
-                    let existing_account =
-                        match get_whatsapp_account_by_phone(&db, &phone_number_id).await? {
-                            Some(id) => get_whatsapp_account(&db, &id).await?,
-                            None => None,
-                        };
-                    let account = match existing_account {
-                        Some(mut existing) if existing.tenant_id == tenant_id => {
-                            existing.phone_number = phone_number;
-                            if let Some(waba) = waba_opt {
-                                existing.waba_id = Some(waba);
+                    if found.is_none() && !platform_token.trim().is_empty() {
+                        found =
+                            get_phone_number_details(&effective_waba_id, &pnid, &platform_token)
+                                .await
+                                .ok()
+                                .flatten();
+                    }
+                    match found {
+                        Some((display_phone, _)) => Ok((display_phone, pnid)),
+                        None => Err((
+                            "phone_not_found",
+                            "Could not verify that WhatsApp phone number.",
+                        )),
+                    }
+                } else if effective_waba_id.is_empty() {
+                    Err(("missing_waba", "Missing WhatsApp Business Account ID."))
+                } else {
+                    let mut found = pre_discovered_phone;
+                    if found.is_none() && !user_token.trim().is_empty() {
+                        found = discover_new_phone(&effective_waba_id, &user_token)
+                            .await
+                            .ok()
+                            .flatten();
+                    }
+                    if found.is_none() && !platform_token.trim().is_empty() {
+                        found = discover_new_phone(&effective_waba_id, &platform_token)
+                            .await
+                            .ok()
+                            .flatten();
+                    }
+                    match found {
+                        Some(result) => Ok(result),
+                        None => Err((
+                            "no_phone_numbers",
+                            "No WhatsApp phone numbers found on that account.",
+                        )),
+                    }
+                };
+
+                match resolved_phone {
+                    Ok((phone_number, phone_number_id)) => {
+                        if !phone_number_id.is_empty() {
+                            let mut registered = false;
+                            if !user_token.trim().is_empty() {
+                                registered =
+                                    register_phone_number(&phone_number_id, &user_token).await;
                             }
-                            if let Some(tok) = token_opt {
-                                existing.auto_reply.access_token = Some(tok);
+                            if !registered
+                                && !platform_token.trim().is_empty()
+                                && platform_token != user_token
+                            {
+                                let _ =
+                                    register_phone_number(&phone_number_id, &platform_token).await;
                             }
-                            existing.updated_at = now_iso();
-                            save_whatsapp_account(&db, &existing).await?;
-                            existing
                         }
-                        Some(_) => {
-                            return fail(
+                        let waba_opt = if effective_waba_id.is_empty() {
+                            None
+                        } else {
+                            Some(effective_waba_id)
+                        };
+                        let token_opt = if user_token.trim().is_empty() {
+                            None
+                        } else {
+                            Some(user_token.trim().to_string())
+                        };
+                        let existing_account =
+                            match get_whatsapp_account_by_phone(&db, &phone_number_id).await? {
+                                Some(id) => get_whatsapp_account(&db, &id).await?,
+                                None => None,
+                            };
+                        let account = match existing_account {
+                            Some(mut existing) if existing.tenant_id == tenant_id => {
+                                existing.phone_number = phone_number;
+                                if let Some(waba) = waba_opt {
+                                    existing.waba_id = Some(waba);
+                                }
+                                if let Some(tok) = token_opt {
+                                    existing.auto_reply.access_token = Some(tok);
+                                }
+                                existing.updated_at = now_iso();
+                                save_whatsapp_account(&db, &existing).await?;
+                                existing
+                            }
+                            Some(_) => {
+                                return fail(
                                 wants_json,
                                 err_destination,
                                 "phone_in_use",
                                 "That WhatsApp phone number is already connected to another account.",
                                 409,
                             );
-                        }
-                        None => {
-                            let onboarding =
-                                get_onboarding(&db, &tenant_id).await.unwrap_or_default();
-                            let now = now_iso();
-                            let created = WhatsAppAccount {
-                                id: generate_id(),
-                                tenant_id: tenant_id.clone(),
-                                name: format!("WhatsApp {}", phone_number),
-                                phone_number,
-                                phone_number_id,
-                                waba_id: waba_opt,
-                                auto_reply: ReplyConfig {
-                                    bot_prompt: crate::prompt::default_bot_prompt_for(
-                                        &onboarding.business.name,
-                                    ),
-                                    access_token: token_opt,
-                                    ..ReplyConfig::default()
-                                },
-                                canned_safety: SafetyState::default(),
-                                created_at: now.clone(),
-                                updated_at: now,
-                            };
-                            save_whatsapp_account(&db, &created).await?;
-                            created
-                        }
-                    };
-                    Some(SignupAccountView {
-                        id: account.id,
-                        name: account.name,
-                        phone_number: account.phone_number,
-                        phone_number_id: account.phone_number_id,
-                        waba_id: account.waba_id,
-                    })
-                }
-                Err((code, msg)) => {
-                    if is_logged_in {
-                        return fail(wants_json, err_destination, code, msg, 400);
+                            }
+                            None => {
+                                let onboarding =
+                                    get_onboarding(&db, &tenant_id).await.unwrap_or_default();
+                                let now = now_iso();
+                                let created = WhatsAppAccount {
+                                    id: generate_id(),
+                                    tenant_id: tenant_id.clone(),
+                                    name: format!("WhatsApp {}", phone_number),
+                                    phone_number,
+                                    phone_number_id,
+                                    waba_id: waba_opt,
+                                    auto_reply: ReplyConfig {
+                                        bot_prompt: crate::prompt::default_bot_prompt_for(
+                                            &onboarding.business.name,
+                                        ),
+                                        access_token: token_opt,
+                                        ..ReplyConfig::default()
+                                    },
+                                    canned_safety: SafetyState::default(),
+                                    created_at: now.clone(),
+                                    updated_at: now,
+                                };
+                                save_whatsapp_account(&db, &created).await?;
+                                created
+                            }
+                        };
+                        Some(SignupAccountView {
+                            id: account.id,
+                            name: account.name,
+                            phone_number: account.phone_number,
+                            phone_number_id: account.phone_number_id,
+                            waba_id: account.waba_id,
+                        })
                     }
-                    None
+                    Err((code, msg)) => {
+                        if is_logged_in {
+                            return fail(wants_json, err_destination, code, msg, 400);
+                        }
+                        None
+                    }
                 }
             };
 
@@ -473,6 +484,13 @@ pub async fn handle_whatsapp_signup(
     }
 }
 
+fn parse_bool_flag(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
 fn parse_get_params(req: &Request) -> Result<SignupParams> {
     let url = req.url()?;
     let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
@@ -493,6 +511,10 @@ fn parse_get_params(req: &Request) -> Result<SignupParams> {
             .get("waba_id")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
+        login_only: query
+            .get("login_only")
+            .map(|s| parse_bool_flag(s))
+            .unwrap_or(false),
     })
 }
 
@@ -509,6 +531,10 @@ async fn parse_json_params(req: &mut Request) -> Result<SignupParams> {
     };
     let phone_number_id = get("phone_number_id");
     let waba_id = get("waba_id");
+    let login_only = body
+        .get("login_only")
+        .and_then(|v| v.as_bool().or_else(|| v.as_str().map(parse_bool_flag)))
+        .unwrap_or(false);
     Ok(SignupParams {
         code: get("code"),
         state: get("state"),
@@ -522,6 +548,7 @@ async fn parse_json_params(req: &mut Request) -> Result<SignupParams> {
         } else {
             Some(waba_id)
         },
+        login_only,
     })
 }
 
@@ -533,6 +560,7 @@ async fn parse_form_params(req: &mut Request) -> Result<SignupParams> {
     };
     let phone_number_id = get("phone_number_id");
     let waba_id = get("waba_id");
+    let login_only = parse_bool_flag(&get("login_only"));
     Ok(SignupParams {
         code: get("code"),
         state: get("state"),
@@ -546,6 +574,7 @@ async fn parse_form_params(req: &mut Request) -> Result<SignupParams> {
         } else {
             Some(waba_id)
         },
+        login_only,
     })
 }
 

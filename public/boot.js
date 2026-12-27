@@ -139,25 +139,40 @@
     });
   }
 
-  // Meta WhatsApp Embedded Signup JS SDK flow.
+  // Meta JS SDK flow: returning-user sign-in (`mode === 'login'`) and
+  // WhatsApp Business Embedded Signup (`mode === 'signup'`).
   if (app.ports.openMetaSignup && app.ports.metaSignupOutcome) {
     var activeMessageListener = null;
+    var activeFocusListener = null;
+    var activeTimers = [];
 
-    app.ports.openMetaSignup.subscribe(function (opts) {
-      var wabaId = '';
-      var phoneNumberId = '';
-      var settled = false;
-
+    function clearActiveWatchers() {
       if (activeMessageListener) {
         window.removeEventListener('message', activeMessageListener);
         activeMessageListener = null;
       }
+      if (activeFocusListener) {
+        window.removeEventListener('focus', activeFocusListener);
+        activeFocusListener = null;
+      }
+      while (activeTimers.length > 0) {
+        clearTimeout(activeTimers.pop());
+      }
+    }
+
+    app.ports.openMetaSignup.subscribe(function (opts) {
+      var isLogin = opts && opts.mode === 'login';
+      var wabaId = '';
+      var phoneNumberId = '';
+      var settled = false;
+      var sdkLaunched = false;
+      var unlockedOnIdle = false;
+      var callbackReceived = false;
+
+      clearActiveWatchers();
 
       function cleanup() {
-        if (activeMessageListener) {
-          window.removeEventListener('message', activeMessageListener);
-          activeMessageListener = null;
-        }
+        clearActiveWatchers();
       }
 
       function finish(payload) {
@@ -167,7 +182,18 @@
         app.ports.metaSignupOutcome.send(payload);
       }
 
+      function unlockUi(payload) {
+        if (settled || callbackReceived || unlockedOnIdle) return;
+        unlockedOnIdle = true;
+        // Unlock the Elm button ("Connecting…") without detaching the message
+        // listener or marking settled, so a popup still open in the background
+        // can still complete if the user returns to it.
+        app.ports.metaSignupOutcome.send(payload);
+      }
+
       function redirectToOAuth() {
+        if (settled) return;
+        settled = true;
         cleanup();
         var redirectUri = window.location.origin + '/whatsapp/signup/callback';
         var url =
@@ -211,6 +237,9 @@
       }
 
       function launch() {
+        if (settled || sdkLaunched) return;
+        sdkLaunched = true;
+
         if (!window.FB) {
           redirectToOAuth();
           return;
@@ -228,28 +257,59 @@
           return;
         }
 
-        activeMessageListener = onMessage;
-        window.addEventListener('message', activeMessageListener);
+        if (!isLogin) {
+          activeMessageListener = onMessage;
+          window.addEventListener('message', activeMessageListener);
+        }
 
         try {
           var loginOpts = {
             response_type: 'code',
             override_default_response_type: true,
-            extras: {
+          };
+          if (!isLogin) {
+            loginOpts.extras = {
               feature: 'whatsapp_embedded_signup',
               featureType: 'whatsapp_business_app_onboarding',
               version: 2,
               sessionInfoVersion: '3',
               setup: {},
-            },
-          };
+            };
+          }
           if (opts.configId) {
             loginOpts.config_id = opts.configId;
           } else {
             loginOpts.scope = 'whatsapp_business_management,whatsapp_business_messaging';
           }
+
+          // Recover if the popup is blocked or closed after a Meta error
+          // without invoking the FB.login callback.
+          var focusGraceTimer = null;
+          activeFocusListener = function () {
+            if (settled || callbackReceived) return;
+            if (focusGraceTimer) clearTimeout(focusGraceTimer);
+            focusGraceTimer = setTimeout(function () {
+              if (!settled && !callbackReceived && document.hasFocus()) {
+                unlockUi({ status: 'cancelled' });
+              }
+            }, 1500);
+            activeTimers.push(focusGraceTimer);
+          };
+          window.addEventListener('focus', activeFocusListener);
+
+          var popupBlockTimer = setTimeout(function () {
+            if (!settled && !callbackReceived && document.hasFocus()) {
+              unlockUi({
+                status: 'error',
+                message: 'The Meta login window did not open. Please allow popups for this site and try again.',
+              });
+            }
+          }, 2500);
+          activeTimers.push(popupBlockTimer);
+
           window.FB.login(
             function (response) {
+              callbackReceived = true;
               var code =
                 response &&
                 response.authResponse &&
@@ -271,8 +331,9 @@
                 body: JSON.stringify({
                   code: code,
                   state: opts.state,
-                  phone_number_id: phoneNumberId,
-                  waba_id: wabaId,
+                  phone_number_id: isLogin ? '' : phoneNumberId,
+                  waba_id: isLogin ? '' : wabaId,
+                  login_only: isLogin,
                 }),
               })
                 .then(function (resp) {
@@ -286,14 +347,18 @@
                     .then(function (body) {
                       var msg =
                         (body && body.error && body.error.message) ||
-                        'Could not connect your WhatsApp Business number.';
+                        (isLogin
+                          ? 'Could not sign in with Meta.'
+                          : 'Could not connect your WhatsApp Business number.');
                       finish({ status: 'error', message: msg });
                     });
                 })
                 .catch(function () {
                   finish({
                     status: 'error',
-                    message: 'Network error while finishing WhatsApp signup.',
+                    message: isLogin
+                      ? 'Network error while signing in.'
+                      : 'Network error while finishing WhatsApp signup.',
                   });
                 });
             },
@@ -308,6 +373,13 @@
         launch();
         return;
       }
+
+      var sdkTimer = setTimeout(function () {
+        if (!settled && !sdkLaunched) {
+          redirectToOAuth();
+        }
+      }, 10000);
+      activeTimers.push(sdkTimer);
 
       loadScript(
         'https://connect.facebook.net/en_US/sdk.js',

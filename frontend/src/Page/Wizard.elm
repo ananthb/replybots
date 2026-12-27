@@ -113,6 +113,7 @@ update msg model =
                 { appId = signup.appId
                 , configId = signup.configId
                 , state = signup.state
+                , mode = "signup"
                 }
             )
 
