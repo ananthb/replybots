@@ -154,7 +154,7 @@ async fn record_payment(db: &D1Database, captured: &CapturedPayment) -> Result<(
         None => JsValue::NULL,
     };
     let stmt = db.prepare(
-        "INSERT INTO payments (id, tenant_id, razorpay_payment_id, razorpay_order_id, amount, credits, currency, status)
+        "INSERT INTO payments (id, user_id, razorpay_payment_id, razorpay_order_id, amount, credits, currency, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'captured')",
     );
     stmt.bind(&[

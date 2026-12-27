@@ -6,57 +6,51 @@ Defined in `migrations/0001_create_schema.sql`.
 
 ## Tables
 
-### `tenants`
+### `users`
 
 | Column | Definition |
 |---|---|
 | `id` | `TEXT PRIMARY KEY` |
-| `email` | `TEXT UNIQUE` |
+| `email` | `TEXT` |
 | `name` | `TEXT` |
 | `facebook_id` | `TEXT` |
-| `plan` | `TEXT DEFAULT 'paid'` |
+| `plan` | `TEXT NOT NULL DEFAULT 'paid'` |
 | `locale` | `TEXT NOT NULL DEFAULT 'en-IN'` |
 | `currency` | `TEXT NOT NULL DEFAULT 'INR'` |
-| `created_at` | `TEXT DEFAULT (datetime('now'))` |
-| `updated_at` | `TEXT DEFAULT (datetime('now'))` |
+| `onboarding_json` | `TEXT NOT NULL DEFAULT '{}'` |
+| `credits_json` | `TEXT NOT NULL DEFAULT '[]'` |
+| `replies_used` | `INTEGER NOT NULL DEFAULT 0` |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` |
 
 ### `sessions`
 
 | Column | Definition |
 |---|---|
 | `token` | `TEXT PRIMARY KEY` |
-| `tenant_id` | `TEXT NOT NULL` |
+| `user_id` | `TEXT NOT NULL` |
 | `expires_at` | `INTEGER NOT NULL` |
-| `created_at` | `TEXT NOT NULL` |
 
 ### `whatsapp_accounts`
 
 | Column | Definition |
 |---|---|
 | `id` | `TEXT PRIMARY KEY` |
-| `tenant_id` | `TEXT NOT NULL` |
+| `user_id` | `TEXT NOT NULL` |
 | `name` | `TEXT NOT NULL` |
 | `phone_number_id` | `TEXT NOT NULL UNIQUE` |
 | `display_phone_number` | `TEXT NOT NULL` |
 | `waba_id` | `TEXT` |
 | `reply_json` | `TEXT NOT NULL` |
 | `canned_safety_json` | `TEXT NOT NULL` |
-| `created_at` | `TEXT NOT NULL` |
-
-### `tenant_onboarding`
-
-| Column | Definition |
-|---|---|
-| `tenant_id` | `TEXT PRIMARY KEY` |
-| `state_json` | `TEXT NOT NULL` |
-| `updated_at` | `TEXT NOT NULL` |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` |
 
 ### `signup_states`
 
 | Column | Definition |
 |---|---|
 | `state` | `TEXT PRIMARY KEY` |
-| `tenant_id` | `TEXT NOT NULL` |
+| `user_id` | `TEXT NOT NULL` |
 | `expires_at` | `INTEGER NOT NULL` |
 
 ### `conversation_sessions`
@@ -90,12 +84,10 @@ Defined in `migrations/0001_create_schema.sql`.
 | Column | Definition |
 |---|---|
 | `id` | `TEXT PRIMARY KEY` |
-| `tenant_id` | `TEXT NOT NULL` |
-| `channel` | `TEXT NOT NULL` |
+| `user_id` | `TEXT NOT NULL` |
 | `channel_account_id` | `TEXT NOT NULL DEFAULT ''` |
 | `direction` | `TEXT NOT NULL` |
 | `sender` | `TEXT NOT NULL` |
-| `recipient` | `TEXT NOT NULL` |
 | `action_taken` | `TEXT` |
 | `conversation_id` | `TEXT` |
 | `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` |
@@ -105,7 +97,7 @@ Defined in `migrations/0001_create_schema.sql`.
 | Column | Definition |
 |---|---|
 | `id` | `TEXT PRIMARY KEY` |
-| `tenant_id` | `TEXT` |
+| `user_id` | `TEXT` |
 | `razorpay_payment_id` | `TEXT` |
 | `razorpay_order_id` | `TEXT` |
 | `amount` | `INTEGER NOT NULL` |
@@ -114,32 +106,21 @@ Defined in `migrations/0001_create_schema.sql`.
 | `status` | `TEXT NOT NULL` |
 | `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` |
 
-### `tenant_billing`
-
-| Column | Definition |
-|---|---|
-| `tenant_id` | `TEXT PRIMARY KEY` |
-| `credits_json` | `TEXT NOT NULL DEFAULT '[]'` |
-| `replies_used` | `INTEGER NOT NULL DEFAULT 0` |
-| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` |
-
 ## Indexes
 
 | Index | Table | Columns | Unique |
 |---|---|---|---|
-| `idx_tenants_email` | `tenants` | `email` | Yes |
-| `idx_tenants_facebook` | `tenants` | `facebook_id` | No |
-| `idx_sessions_tenant` | `sessions` | `tenant_id` | No |
+| `idx_users_email` | `users` | `email COLLATE NOCASE` | Yes |
+| `idx_users_facebook` | `users` | `facebook_id` | Yes |
+| `idx_sessions_user` | `sessions` | `user_id` | No |
 | `idx_sessions_expires` | `sessions` | `expires_at` | No |
-| `idx_whatsapp_accounts_tenant` | `whatsapp_accounts` | `tenant_id` | No |
-| `idx_whatsapp_accounts_phone` | `whatsapp_accounts` | `phone_number_id` | Yes |
+| `idx_whatsapp_accounts_user` | `whatsapp_accounts` | `user_id` | No |
 | `idx_signup_states_expires` | `signup_states` | `expires_at` | No |
 | `idx_conversation_sessions_expires` | `conversation_sessions` | `expires_at` | No |
 | `idx_rate_limits_expires` | `rate_limits` | `expires_at` | No |
 | `idx_pending_inbound_batch` | `pending_inbound` | `batch_key, created_at_ms` | No |
-| `idx_messages_tenant` | `messages` | `tenant_id, created_at` | No |
-| `idx_messages_channel` | `messages` | `channel, tenant_id, created_at` | No |
-| `idx_messages_channel_account` | `messages` | `channel_account_id` | No |
+| `idx_messages_user` | `messages` | `user_id, created_at` | No |
+| `idx_messages_account` | `messages` | `user_id, channel_account_id` | No |
 | `idx_messages_conversation` | `messages` | `conversation_id, created_at` | No |
-| `idx_payments_tenant` | `payments` | `tenant_id, created_at` | No |
+| `idx_payments_user` | `payments` | `user_id, created_at` | No |
 | `idx_payments_razorpay_id` | `payments` | `razorpay_payment_id` | Yes |

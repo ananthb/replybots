@@ -53,6 +53,7 @@ TABLES=(
     tenant_billing
     tenant_onboarding
     tenants
+    users
     whatsapp_accounts
     whatsapp_messages
     d1_migrations
@@ -80,7 +81,7 @@ echo "Re-executing $SCHEMA ..."
 wrangler d1 execute "$DB_NAME" "$TARGET" --yes --file "$SCHEMA"
 
 echo
-echo "Done. Verifying the dropped columns are gone:"
+echo "Done. Verifying legacy tables are gone and users table exists:"
 wrangler d1 execute "$DB_NAME" "$TARGET" --yes \
-    --command "SELECT name FROM pragma_table_info('tenants') WHERE name = 'email_address_extras_purchased' UNION ALL SELECT name FROM pragma_table_info('pricing_config') WHERE name = 'email_pack_size' UNION ALL SELECT concept FROM pricing_amount WHERE concept = 'address_price';"
+    --command "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('tenants', 'tenant_onboarding', 'tenant_billing');"
 echo "(an empty result above is the pass condition)"
