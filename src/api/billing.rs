@@ -203,7 +203,7 @@ async fn load_invoices(
         .prepare(
             "SELECT id, amount, credits, currency, created_at
              FROM payments
-             WHERE tenant_id = ? AND status = 'captured'
+             WHERE user_id = ? AND status = 'captured'
              ORDER BY created_at DESC",
         )
         .bind(&[tenant_id.into()])?

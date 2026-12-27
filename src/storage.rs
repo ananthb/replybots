@@ -62,7 +62,7 @@ fn row_to_tenant(row: &serde_json::Value) -> Tenant {
 
 pub async fn get_tenant(db: &D1Database, id: &str) -> Result<Option<Tenant>> {
     let row = db
-        .prepare("SELECT * FROM tenants WHERE id = ?")
+        .prepare("SELECT * FROM users WHERE id = ?")
         .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
@@ -75,7 +75,7 @@ pub async fn get_tenant_by_email(db: &D1Database, email: &str) -> Result<Option<
         return Ok(None);
     }
     let row = db
-        .prepare("SELECT * FROM tenants WHERE email = ? COLLATE NOCASE")
+        .prepare("SELECT * FROM users WHERE email = ? COLLATE NOCASE")
         .bind(&[trimmed.into()])?
         .first::<serde_json::Value>(None)
         .await?;
@@ -87,7 +87,7 @@ pub async fn get_tenant_by_facebook_id(
     facebook_id: &str,
 ) -> Result<Option<Tenant>> {
     let row = db
-        .prepare("SELECT * FROM tenants WHERE facebook_id = ?")
+        .prepare("SELECT * FROM users WHERE facebook_id = ?")
         .bind(&[facebook_id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
@@ -109,7 +109,7 @@ pub async fn save_tenant(db: &D1Database, tenant: &Tenant) -> Result<()> {
         None => JsValue::NULL,
     };
     db.prepare(
-        "INSERT INTO tenants (id, email, name, facebook_id, plan, locale, currency, created_at, updated_at)
+        "INSERT INTO users (id, email, name, facebook_id, plan, locale, currency, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            email = excluded.email,
@@ -136,14 +136,14 @@ pub async fn save_tenant(db: &D1Database, tenant: &Tenant) -> Result<()> {
     Ok(())
 }
 
-/// Persist the Meta Facebook user ID on a tenant so `/data-deletion` can
+/// Persist the Meta Facebook user ID on a user so `/data-deletion` can
 /// locate and delete their data on Meta callback.
 pub async fn set_tenant_facebook_id(
     db: &D1Database,
     tenant_id: &str,
     facebook_id: &str,
 ) -> Result<()> {
-    db.prepare("UPDATE tenants SET facebook_id = ?, updated_at = datetime('now') WHERE id = ?")
+    db.prepare("UPDATE users SET facebook_id = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(&[facebook_id.into(), tenant_id.into()])?
         .run()
         .await?;
@@ -162,25 +162,22 @@ pub async fn save_session(
 ) -> Result<()> {
     let now = now_epoch_secs();
     let expires_at = now + (ttl_seconds as i64);
-    let created_at = now_iso();
     let _ = db
         .prepare("DELETE FROM sessions WHERE expires_at <= ?")
         .bind(&[JsValue::from(now as f64)])?
         .run()
         .await;
     db.prepare(
-        "INSERT INTO sessions (token, tenant_id, expires_at, created_at)
-         VALUES (?, ?, ?, ?)
+        "INSERT INTO sessions (token, user_id, expires_at)
+         VALUES (?, ?, ?)
          ON CONFLICT(token) DO UPDATE SET
-           tenant_id = excluded.tenant_id,
-           expires_at = excluded.expires_at,
-           created_at = excluded.created_at",
+           user_id = excluded.user_id,
+           expires_at = excluded.expires_at",
     )
     .bind(&[
         token.into(),
         tenant_id.into(),
         JsValue::from(expires_at as f64),
-        created_at.as_str().into(),
     ])?
     .run()
     .await?;
@@ -190,15 +187,11 @@ pub async fn save_session(
 pub async fn get_session(db: &D1Database, token: &str) -> Result<Option<String>> {
     let now = now_epoch_secs();
     let row = db
-        .prepare("SELECT tenant_id FROM sessions WHERE token = ? AND expires_at > ?")
+        .prepare("SELECT user_id FROM sessions WHERE token = ? AND expires_at > ?")
         .bind(&[token.into(), JsValue::from(now as f64)])?
         .first::<serde_json::Value>(None)
         .await?;
-    Ok(row.and_then(|r| {
-        r.get("tenant_id")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-    }))
+    Ok(row.and_then(|r| r.get("user_id").and_then(|v| v.as_str()).map(String::from)))
 }
 
 pub async fn delete_session(db: &D1Database, token: &str) -> Result<()> {
@@ -227,10 +220,10 @@ pub async fn save_signup_state(
         .run()
         .await;
     db.prepare(
-        "INSERT INTO signup_states (state, tenant_id, expires_at)
+        "INSERT INTO signup_states (state, user_id, expires_at)
          VALUES (?, ?, ?)
          ON CONFLICT(state) DO UPDATE SET
-           tenant_id = excluded.tenant_id,
+           user_id = excluded.user_id,
            expires_at = excluded.expires_at",
     )
     .bind(&[
@@ -246,7 +239,7 @@ pub async fn save_signup_state(
 pub async fn take_signup_state(db: &D1Database, state: &str) -> Result<Option<String>> {
     let now = now_epoch_secs();
     let row = db
-        .prepare("SELECT tenant_id FROM signup_states WHERE state = ? AND expires_at > ?")
+        .prepare("SELECT user_id FROM signup_states WHERE state = ? AND expires_at > ?")
         .bind(&[state.into(), JsValue::from(now as f64)])?
         .first::<serde_json::Value>(None)
         .await?;
@@ -257,11 +250,7 @@ pub async fn take_signup_state(db: &D1Database, state: &str) -> Result<Option<St
             .run()
             .await;
     }
-    Ok(row.and_then(|r| {
-        r.get("tenant_id")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-    }))
+    Ok(row.and_then(|r| r.get("user_id").and_then(|v| v.as_str()).map(String::from)))
 }
 
 // ============================================================================
@@ -292,7 +281,7 @@ fn row_to_whatsapp_account(row: &serde_json::Value) -> WhatsAppAccount {
             .unwrap_or("")
             .to_string(),
         tenant_id: row
-            .get("tenant_id")
+            .get("user_id")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
@@ -348,10 +337,10 @@ pub async fn save_whatsapp_account(db: &D1Database, account: &WhatsAppAccount) -
     };
 
     db.prepare(
-        "INSERT INTO whatsapp_accounts (id, tenant_id, name, phone_number_id, display_phone_number, waba_id, reply_json, canned_safety_json, created_at)
+        "INSERT INTO whatsapp_accounts (id, user_id, name, phone_number_id, display_phone_number, waba_id, reply_json, canned_safety_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           tenant_id = excluded.tenant_id,
+           user_id = excluded.user_id,
            name = excluded.name,
            phone_number_id = excluded.phone_number_id,
            display_phone_number = excluded.display_phone_number,
@@ -376,7 +365,7 @@ pub async fn save_whatsapp_account(db: &D1Database, account: &WhatsAppAccount) -
 }
 
 pub async fn delete_whatsapp_account(db: &D1Database, tenant_id: &str, id: &str) -> Result<()> {
-    db.prepare("DELETE FROM whatsapp_accounts WHERE id = ? AND tenant_id = ?")
+    db.prepare("DELETE FROM whatsapp_accounts WHERE id = ? AND user_id = ?")
         .bind(&[id.into(), tenant_id.into()])?
         .run()
         .await?;
@@ -388,7 +377,7 @@ pub async fn list_whatsapp_accounts(
     tenant_id: &str,
 ) -> Result<Vec<WhatsAppAccount>> {
     let rows = db
-        .prepare("SELECT * FROM whatsapp_accounts WHERE tenant_id = ? ORDER BY created_at DESC")
+        .prepare("SELECT * FROM whatsapp_accounts WHERE user_id = ? ORDER BY created_at DESC")
         .bind(&[tenant_id.into()])?
         .all()
         .await?
@@ -488,15 +477,8 @@ pub async fn get_channel_reply_config(
 // ============================================================================
 
 pub async fn delete_tenant_data(db: &D1Database, tenant_id: &str) -> Result<()> {
-    for table in &[
-        "whatsapp_accounts",
-        "tenant_onboarding",
-        "sessions",
-        "signup_states",
-        "messages",
-        "tenant_billing",
-    ] {
-        let query = format!("DELETE FROM {} WHERE tenant_id = ?", table);
+    for table in &["whatsapp_accounts", "sessions", "signup_states", "messages"] {
+        let query = format!("DELETE FROM {} WHERE user_id = ?", table);
         let stmt = db.prepare(&query);
         if let Err(e) = stmt.bind(&[tenant_id.into()])?.run().await {
             console_log!("Failed to delete from {}: {:?}", table, e);
@@ -513,17 +495,17 @@ pub async fn delete_tenant_data(db: &D1Database, tenant_id: &str) -> Result<()> 
         console_log!("Failed to delete from conversation_sessions: {:?}", e);
     }
 
-    // Nullify tenant_id in payments. The row stays for dispute and tax records.
+    // Nullify user_id in payments. The row stays for dispute and tax records.
     if let Err(e) = db
-        .prepare("UPDATE payments SET tenant_id = NULL WHERE tenant_id = ?")
+        .prepare("UPDATE payments SET user_id = NULL WHERE user_id = ?")
         .bind(&[tenant_id.into()])?
         .run()
         .await
     {
-        console_log!("Failed to nullify tenant in payments: {:?}", e);
+        console_log!("Failed to nullify user in payments: {:?}", e);
     }
 
-    db.prepare("DELETE FROM tenants WHERE id = ?")
+    db.prepare("DELETE FROM users WHERE id = ?")
         .bind(&[tenant_id.into()])?
         .run()
         .await?;
@@ -568,27 +550,25 @@ pub async fn save_message(
 pub async fn save_message_raw_action(
     db: &D1Database,
     id: &str,
-    channel: &Channel,
+    _channel: &Channel,
     direction: MessageDirection,
     sender: &str,
-    recipient: &str,
+    _recipient: &str,
     tenant_id: &str,
     channel_account_id: &str,
     action_taken: Option<&str>,
     conversation_id: Option<&str>,
 ) -> Result<()> {
     let stmt = db.prepare(
-        "INSERT INTO messages (id, channel, direction, sender, recipient, tenant_id, channel_account_id, action_taken, conversation_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, user_id, channel_account_id, direction, sender, action_taken, conversation_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
     stmt.bind(&[
         id.into(),
-        channel.as_str().into(),
-        direction.as_str().into(),
-        sender.into(),
-        recipient.into(),
         tenant_id.into(),
         channel_account_id.into(),
+        direction.as_str().into(),
+        sender.into(),
         action_taken.map(JsValue::from).unwrap_or(JsValue::null()),
         conversation_id
             .map(JsValue::from)
@@ -654,14 +634,13 @@ pub async fn claim_reply_failure_alert(db: &D1Database, message: &InboundMessage
     let inserted = db
         .prepare(
             "INSERT INTO messages
-                 (id, channel, direction, sender, recipient, tenant_id, channel_account_id, action_taken)
-             VALUES (?, ?, 'outbound', '', '', ?, ?, 'reply_failure_alert')
+                 (id, user_id, channel_account_id, direction, sender, action_taken)
+             VALUES (?, ?, ?, 'outbound', '', 'reply_failure_alert')
              ON CONFLICT(id) DO NOTHING
              RETURNING id",
         )
         .bind(&[
             alert_id.into(),
-            message.channel.as_str().into(),
             message.tenant_id.as_str().into(),
             message.channel_account_id.as_str().into(),
         ])?
@@ -681,19 +660,16 @@ pub async fn reserve_reply(
     let inserted = db
         .prepare(
             "INSERT INTO messages
-                 (id, channel, direction, sender, recipient, tenant_id,
-                  channel_account_id, action_taken, conversation_id)
-             VALUES (?, ?, 'outbound', ?, ?, ?, ?, 'reply_dispatch_pending', ?)
+                 (id, user_id, channel_account_id, direction, sender, action_taken, conversation_id)
+             VALUES (?, ?, ?, 'outbound', ?, 'reply_dispatch_pending', ?)
              ON CONFLICT(id) DO NOTHING
              RETURNING id",
         )
         .bind(&[
             id.into(),
-            msg.channel.as_str().into(),
-            msg.recipient.as_str().into(),
-            msg.sender.as_str().into(),
             msg.tenant_id.as_str().into(),
             msg.channel_account_id.as_str().into(),
+            msg.recipient.as_str().into(),
             conversation_id.into(),
         ])?
         .first::<String>(Some("id"))
@@ -906,17 +882,12 @@ pub async fn get_account_stats(
         .prepare(
             "SELECT COUNT(*) AS credits_used
              FROM messages
-             WHERE tenant_id = ?
-               AND channel = ?
+             WHERE user_id = ?
                AND channel_account_id = ?
                AND direction = 'outbound'
                AND action_taken = 'auto_reply'",
         )
-        .bind(&[
-            tenant_id.into(),
-            channel.as_str().into(),
-            channel_account_id.into(),
-        ])?
+        .bind(&[tenant_id.into(), channel_account_id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
 
@@ -1178,7 +1149,7 @@ pub async fn get_inbound_sender_for_conversation(
     let row = db
         .prepare(
             "SELECT sender FROM messages
-             WHERE tenant_id = ? AND conversation_id = ? AND direction = 'inbound'
+             WHERE user_id = ? AND conversation_id = ? AND direction = 'inbound'
              LIMIT 1",
         )
         .bind(&[tenant_id.into(), conversation_id.into()])?
@@ -1298,18 +1269,20 @@ pub async fn resolve_handover(db: &D1Database, tenant_id: &str, handover_id: &st
 
 pub async fn get_onboarding(db: &D1Database, tenant_id: &str) -> Result<OnboardingState> {
     let row = db
-        .prepare("SELECT state_json FROM tenant_onboarding WHERE tenant_id = ?")
+        .prepare("SELECT onboarding_json FROM users WHERE id = ?")
         .bind(&[tenant_id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
     match row
         .as_ref()
-        .and_then(|r| r.get("state_json"))
+        .and_then(|r| r.get("onboarding_json"))
         .and_then(|v| v.as_str())
     {
-        Some(json_str) => serde_json::from_str::<OnboardingState>(json_str)
-            .map_err(|e| Error::from(format!("JSON error: {e}"))),
-        None => Ok(OnboardingState::default()),
+        Some(json_str) if !json_str.trim().is_empty() => {
+            serde_json::from_str::<OnboardingState>(json_str)
+                .map_err(|e| Error::from(format!("JSON error: {e}")))
+        }
+        _ => Ok(OnboardingState::default()),
     }
 }
 
@@ -1320,20 +1293,14 @@ pub async fn save_onboarding(
 ) -> Result<()> {
     let json = serde_json::to_string(state).map_err(|e| Error::from(format!("JSON error: {e}")))?;
     let updated_at = now_iso();
-    db.prepare(
-        "INSERT INTO tenant_onboarding (tenant_id, state_json, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(tenant_id) DO UPDATE SET
-           state_json = excluded.state_json,
-           updated_at = excluded.updated_at",
-    )
-    .bind(&[
-        tenant_id.into(),
-        json.as_str().into(),
-        updated_at.as_str().into(),
-    ])?
-    .run()
-    .await?;
+    db.prepare("UPDATE users SET onboarding_json = ?, updated_at = ? WHERE id = ?")
+        .bind(&[
+            json.as_str().into(),
+            updated_at.as_str().into(),
+            tenant_id.into(),
+        ])?
+        .run()
+        .await?;
     Ok(())
 }
 
@@ -1412,8 +1379,7 @@ pub async fn put_rate_limit(
 // ============================================================================
 
 pub async fn get_tenant_billing(db: &D1Database, tenant_id: &str) -> Result<TenantBilling> {
-    let stmt =
-        db.prepare("SELECT credits_json, replies_used FROM tenant_billing WHERE tenant_id = ?");
+    let stmt = db.prepare("SELECT credits_json, replies_used FROM users WHERE id = ?");
     let result = stmt
         .bind(&[tenant_id.into()])?
         .first::<serde_json::Value>(None)
@@ -1447,17 +1413,12 @@ pub async fn save_tenant_billing(
     let credits_json = serde_json::to_string(&billing.credits)
         .map_err(|e| Error::from(format!("JSON error: {e}")))?;
     let stmt = db.prepare(
-        "INSERT INTO tenant_billing (tenant_id, credits_json, replies_used, updated_at)
-         VALUES (?, ?, ?, datetime('now'))
-         ON CONFLICT(tenant_id) DO UPDATE SET
-           credits_json = excluded.credits_json,
-           replies_used = excluded.replies_used,
-           updated_at = datetime('now')",
+        "UPDATE users SET credits_json = ?, replies_used = ?, updated_at = datetime('now') WHERE id = ?",
     );
     stmt.bind(&[
-        tenant_id.into(),
         credits_json.as_str().into(),
         (billing.replies_used as f64).into(),
+        tenant_id.into(),
     ])?
     .run()
     .await?;
