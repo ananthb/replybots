@@ -422,10 +422,23 @@ markOnboarded session =
 
 signedOut : Model -> ( Model, Cmd Msg )
 signedOut model =
-    ( { model | session = Nothing, page = Stateless, route = Route.Login }
+    let
+        maybeDemo =
+            case model.boot of
+                Success boot ->
+                    Just boot.demo
+
+                _ ->
+                    Nothing
+    in
+    ( { model
+        | session = Nothing
+        , page = LandingPage (Landing.init model.reducedMotion maybeDemo)
+        , route = Route.Landing
+      }
     , Cmd.batch
         [ Ports.connectEvents False
-        , Nav.pushUrl model.key (Route.toPath Route.Login)
+        , Nav.pushUrl model.key (Route.toPath Route.Landing)
         ]
     )
 
@@ -491,21 +504,6 @@ enterRouteInner route model =
 
                 Nothing ->
                     ( { settled | page = LandingPage (Landing.init model.reducedMotion maybeDemo) }, Cmd.none )
-
-        Route.Login ->
-            case model.session of
-                Just session ->
-                    redirectTo
-                        (if session.destination == "wizard" then
-                            Route.Wizard
-
-                         else
-                            Route.Dashboard
-                        )
-                        settled
-
-                Nothing ->
-                    ( { settled | page = Stateless }, Cmd.none )
 
         Route.Demo ->
             ( { settled | page = LandingPage (Landing.init model.reducedMotion maybeDemo) }, Cmd.none )
@@ -577,7 +575,21 @@ dashboardRoute tab maybeEditId model =
 
 needsSignIn : Model -> ( Model, Cmd Msg )
 needsSignIn model =
-    ( { model | page = Stateless, route = Route.Login }, Cmd.none )
+    let
+        maybeDemo =
+            case model.boot of
+                Success boot ->
+                    Just boot.demo
+
+                _ ->
+                    Nothing
+    in
+    ( { model
+        | page = LandingPage (Landing.init model.reducedMotion maybeDemo)
+        , route = Route.Landing
+      }
+    , Nav.replaceUrl model.key (Route.toPath Route.Landing)
+    )
 
 
 redirectTo : Route -> Model -> ( Model, Cmd Msg )
@@ -629,7 +641,12 @@ view : Model -> Browser.Document Msg
 view model =
     { title = title model.route
     , body =
-        [ Ui.header { session = model.session, onLogout = Logout }
+        [ Ui.header
+            { session = model.session
+            , onLogin = StartWhatsAppLogin
+            , authBusy = model.authBusy
+            , onLogout = Logout
+            }
         , main_ [ class "site-main" ] [ content model ]
         , Ui.footer
         ]
@@ -654,9 +671,6 @@ title route =
         Route.DataDeletion ->
             "Data Deletion — replybots"
 
-        Route.Login ->
-            "Sign in — replybots"
-
         Route.Wizard ->
             "Set up replybots"
 
@@ -675,14 +689,6 @@ title route =
 
 content : Model -> Html Msg
 content model =
-    let
-        loginHtml =
-            Static.login
-                { onLogin = StartWhatsAppLogin
-                , busy = model.authBusy
-                , error = model.authError
-                }
-    in
     case model.route of
         Route.Terms ->
             Static.terms
@@ -692,9 +698,6 @@ content model =
 
         Route.DataDeletion ->
             Static.dataDeletion
-
-        Route.Login ->
-            loginHtml
 
         Route.NotFound ->
             Static.notFound
@@ -739,7 +742,7 @@ content model =
                                     Html.map DashboardMsg (Dashboard.view session dash)
 
                                 Nothing ->
-                                    loginHtml
+                                    Ui.spinner
 
                         _ ->
                             Static.notFound

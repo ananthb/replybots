@@ -161,7 +161,6 @@ test.describe('routing', () => {
     ['/terms', 'Terms of Service'],
     ['/privacy', 'Privacy Policy'],
     ['/data-deletion', 'Data Deletion'],
-    ['/login', 'Sign in to replybots'],
   ];
 
   for (const [path, heading] of routes) {
@@ -199,7 +198,8 @@ test.describe('routing', () => {
 
   test('signed-out visitors are sent to sign in, not into the app', async ({ page }) => {
     await page.goto('/dashboard');
-    await expect(app(page).getByRole('heading', { name: /Sign in to replybots/ })).toBeVisible();
+    await expect(app(page).locator('.landing')).toBeVisible();
+    await expect(app(page).getByRole('button', { name: 'Sign in' }).first()).toBeVisible();
   });
 });
 

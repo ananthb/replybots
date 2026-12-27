@@ -274,8 +274,6 @@ const PUBLIC_SHOTS: Array<{
 }> = [
   { name: 'home.png', path: '/', wait: '.landing', viewport: DESKTOP },
   { name: 'home-mobile.png', path: '/', wait: '.landing', viewport: MOBILE },
-  { name: 'login.png', path: '/login', wait: '.page-login', viewport: DESKTOP },
-  { name: 'login-mobile.png', path: '/login', wait: '.page-login', viewport: MOBILE },
   { name: 'terms.png', path: '/terms', wait: '.page-legal', viewport: DESKTOP },
   { name: 'terms-mobile.png', path: '/terms', wait: '.page-legal', viewport: MOBILE },
   { name: 'privacy.png', path: '/privacy', wait: '.page-legal', viewport: DESKTOP },

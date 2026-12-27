@@ -1,50 +1,11 @@
-module Page.Static exposing (dataDeletion, login, notFound, privacy, terms)
+module Page.Static exposing (dataDeletion, notFound, privacy, terms)
 
-{-| Pages with no state of their own: the legal text, the sign-in screen, and
-the 404.
+{-| Pages with no state of their own: the legal text and the 404.
 -}
 
-import Html exposing (Html, a, button, div, h1, h2, li, p, section, text, ul)
-import Html.Attributes exposing (class, disabled, href, type_)
-import Html.Events exposing (onClick)
+import Html exposing (Html, a, div, h1, h2, li, p, section, text, ul)
+import Html.Attributes exposing (class, href)
 import Route
-import Ui
-
-
-login : { onLogin : msg, busy : Bool, error : Maybe String } -> Html msg
-login opts =
-    div [ class "page page-login" ]
-        [ h1 [] [ text "Sign in to replybots" ]
-        , p [ class "page-sub" ]
-            [ text "Sign in with your Meta account." ]
-        , case opts.error of
-            Just err ->
-                Ui.banner "error" err
-
-            Nothing ->
-                text ""
-        , button
-            [ class "btn btn-primary btn-lg"
-            , type_ "button"
-            , disabled opts.busy
-            , onClick opts.onLogin
-            ]
-            [ text
-                (if opts.busy then
-                    "Signing in…"
-
-                 else
-                    "Sign in"
-                )
-            ]
-        , p [ class "fine-print" ]
-            [ text "By signing in you agree to our "
-            , a [ Route.href Route.Terms ] [ text "terms" ]
-            , text " and "
-            , a [ Route.href Route.Privacy ] [ text "privacy policy" ]
-            , text "."
-            ]
-        ]
 
 
 notFound : Html msg

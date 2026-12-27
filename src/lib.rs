@@ -187,7 +187,6 @@ fn is_app_route(path: &str) -> bool {
             | "/terms"
             | "/privacy"
             | "/data-deletion"
-            | "/login"
             | "/wizard"
             | "/dashboard"
             | "/dashboard/bots"

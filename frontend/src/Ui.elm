@@ -248,7 +248,7 @@ toggleWith config =
 
 {-| Site header. `session` decides whether the nav offers sign-in or the app.
 -}
-header : { session : Maybe Api.Session, onLogout : msg } -> Html msg
+header : { session : Maybe Api.Session, onLogin : msg, authBusy : Bool, onLogout : msg } -> Html msg
 header config =
     case config.session of
         Nothing ->
@@ -262,7 +262,20 @@ header config =
                     , anchorNavLink "/#features" "Features"
                     , anchorNavLink "/#pricing" "Pricing"
                     , a [ Route.href Route.Demo, class "nav-link" ] [ text "Demo" ]
-                    , a [ Route.href Route.Login, class "btn btn-primary" ] [ text "Sign in" ]
+                    , Html.button
+                        [ type_ "button"
+                        , class "btn btn-primary"
+                        , disabled config.authBusy
+                        , onClick config.onLogin
+                        ]
+                        [ text
+                            (if config.authBusy then
+                                "Signing in…"
+
+                             else
+                                "Sign in"
+                            )
+                        ]
                     ]
                 ]
 
