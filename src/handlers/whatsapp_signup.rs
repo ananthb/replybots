@@ -90,6 +90,20 @@ pub async fn handle_whatsapp_signup(
                 parse_form_params(&mut req).await?
             };
 
+            if !is_post {
+                if let Ok(url) = req.url() {
+                    let cancelled = url
+                        .query_pairs()
+                        .any(|(k, v)| k == "error" && v == "access_denied");
+                    if cancelled {
+                        let headers = Headers::new();
+                        headers.set("Location", &format!("/{err_destination}"))?;
+                        headers.set("Cache-Control", "no-store")?;
+                        return Ok(Response::empty()?.with_status(302).with_headers(headers));
+                    }
+                }
+            }
+
             if params.state.is_empty() {
                 return fail(
                     wants_json,
@@ -262,7 +276,8 @@ pub async fn handle_whatsapp_signup(
                 }
             };
 
-            let account_view = if params.login_only && !is_logged_in {
+            let login_only = params.login_only || params.state.starts_with("login:");
+            let account_view = if login_only && !is_logged_in {
                 None
             } else {
                 let app_token = if !app_id.trim().is_empty() && !app_secret.trim().is_empty() {
