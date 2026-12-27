@@ -40,6 +40,7 @@ Environment variables (`[vars]`):
 
 - `PUBLIC_BASE_URL` — primary site URL, e.g. `https://replybots.io`
 - `META_APP_ID` — Meta App ID for WhatsApp Embedded Signup
+- `META_LOGIN_CONFIG_ID` — Meta General Facebook Login for Business configuration ID (used for returning-user Sign in without opening WhatsApp Embedded Signup)
 - `WHATSAPP_SIGNUP_CONFIG_ID` — Meta Embedded Signup configuration ID
 - `RAZORPAY_KEY_ID` — Razorpay key ID
 - `EMAIL_DOMAIN` — domain for outbound handoff alert emails, e.g. `replybots.io` (optional)

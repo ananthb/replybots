@@ -32,6 +32,7 @@ args=()
 for key in \
     PUBLIC_BASE_URL \
     META_APP_ID \
+    META_LOGIN_CONFIG_ID \
     WHATSAPP_SIGNUP_CONFIG_ID \
     RAZORPAY_KEY_ID \
     EMAIL_DOMAIN \

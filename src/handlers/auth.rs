@@ -21,7 +21,7 @@ pub async fn handle_auth(req: Request, env: Env, path: &str, method: Method) -> 
                 );
             }
             let db = env.d1("DB")?;
-            match crate::api::whatsapp::SignupView::resolve(&env, &db, "").await? {
+            match crate::api::whatsapp::SignupView::resolve_login(&env, &db).await? {
                 Some(view) => crate::api::json(&view),
                 None => crate::api::error(
                     "signup_not_configured",
