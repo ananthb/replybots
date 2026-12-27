@@ -579,10 +579,10 @@ hero authBusy demo model =
                 ]
                 [ text
                     (if authBusy then
-                        "Connecting…"
+                        "Signing in…"
 
                      else
-                        "Continue with WhatsApp"
+                        "Sign in"
                     )
                 ]
             , if demoEnabled then
@@ -905,8 +905,8 @@ howItWorks =
         [ Ui.sectionTitle "How it works"
         , ul [ class "steps" ]
             [ step "color-bar-blue"
-                "1. Login with WhatsApp"
-                "Connect your WhatsApp Business number via Meta Embedded Signup. No new number or app needed."
+                "1. Sign in & connect WhatsApp"
+                "Sign in with Meta, then connect your WhatsApp Business number via Embedded Signup. No new number or app needed."
             , step "color-bar-green"
                 "2. Write your bot persona"
                 "Write your bot persona prompt, then add optional static rules for opening hours, bookings, or policies."

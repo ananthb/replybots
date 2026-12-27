@@ -164,14 +164,21 @@
       var isLogin = opts && opts.mode === 'login';
       var wabaId = '';
       var phoneNumberId = '';
+      var finishEventReceived = false;
+      var submitting = false;
       var settled = false;
       var sdkLaunched = false;
       var unlockedOnIdle = false;
       var callbackReceived = false;
+      var finishFallbackTimer = null;
 
       clearActiveWatchers();
 
       function cleanup() {
+        if (finishFallbackTimer) {
+          clearTimeout(finishFallbackTimer);
+          finishFallbackTimer = null;
+        }
         clearActiveWatchers();
       }
 
@@ -180,6 +187,57 @@
         settled = true;
         cleanup();
         app.ports.metaSignupOutcome.send(payload);
+      }
+
+      function submitCallback(code) {
+        if (settled || submitting) return;
+        submitting = true;
+        if (finishFallbackTimer) {
+          clearTimeout(finishFallbackTimer);
+          finishFallbackTimer = null;
+        }
+
+        fetch('/whatsapp/signup/callback', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Replybots-Request': '1',
+            'Accept': 'application/json',
+          },
+          body: JSON.stringify({
+            code: code || '',
+            state: opts.state,
+            phone_number_id: isLogin ? '' : phoneNumberId,
+            waba_id: isLogin ? '' : wabaId,
+            login_only: isLogin,
+          }),
+        })
+          .then(function (resp) {
+            if (resp.ok) {
+              finish({ status: 'ok' });
+              return null;
+            }
+            return resp
+              .json()
+              .catch(function () { return null; })
+              .then(function (body) {
+                var msg =
+                  (body && body.error && body.error.message) ||
+                  (isLogin
+                    ? 'Could not sign in with Meta.'
+                    : 'Could not connect your WhatsApp Business number.');
+                finish({ status: 'error', message: msg });
+              });
+          })
+          .catch(function () {
+            finish({
+              status: 'error',
+              message: isLogin
+                ? 'Network error while signing in.'
+                : 'Network error while finishing WhatsApp signup.',
+            });
+          });
       }
 
       function unlockUi(payload) {
@@ -244,6 +302,18 @@
         ) {
           wabaId = data.data.waba_id || '';
           phoneNumberId = data.data.phone_number_id || '';
+          if (wabaId || phoneNumberId) {
+            finishEventReceived = true;
+            // If Meta's FB.login callback never fires after FINISH (or returns
+            // no code), still complete the link using the captured WABA/phone IDs.
+            if (finishFallbackTimer) clearTimeout(finishFallbackTimer);
+            finishFallbackTimer = setTimeout(function () {
+              if (!settled && !submitting && (wabaId || phoneNumberId)) {
+                submitCallback('');
+              }
+            }, 3000);
+            activeTimers.push(finishFallbackTimer);
+          }
         }
       }
 
@@ -295,23 +365,8 @@
               : 'whatsapp_business_management,whatsapp_business_messaging';
           }
 
-          // Recover if the popup is blocked or closed after a Meta error
-          // without invoking the FB.login callback.
-          var focusGraceTimer = null;
-          activeFocusListener = function () {
-            if (settled || callbackReceived) return;
-            if (focusGraceTimer) clearTimeout(focusGraceTimer);
-            focusGraceTimer = setTimeout(function () {
-              if (!settled && !callbackReceived && document.hasFocus()) {
-                unlockUi({ status: 'cancelled' });
-              }
-            }, 1500);
-            activeTimers.push(focusGraceTimer);
-          };
-          window.addEventListener('focus', activeFocusListener);
-
           var popupBlockTimer = setTimeout(function () {
-            if (!settled && !callbackReceived && document.hasFocus()) {
+            if (!settled && !callbackReceived && !finishEventReceived && !submitting && document.hasFocus()) {
               unlockUi({
                 status: 'error',
                 message: 'The Meta login window did not open. Please allow popups for this site and try again.',
@@ -329,51 +384,15 @@
                 response.authResponse.code;
 
               if (!code) {
-                finish({ status: 'cancelled' });
+                if (finishEventReceived && (wabaId || phoneNumberId)) {
+                  submitCallback('');
+                } else {
+                  finish({ status: 'cancelled' });
+                }
                 return;
               }
 
-              fetch('/whatsapp/signup/callback', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Replybots-Request': '1',
-                  'Accept': 'application/json',
-                },
-                body: JSON.stringify({
-                  code: code,
-                  state: opts.state,
-                  phone_number_id: isLogin ? '' : phoneNumberId,
-                  waba_id: isLogin ? '' : wabaId,
-                  login_only: isLogin,
-                }),
-              })
-                .then(function (resp) {
-                  if (resp.ok) {
-                    finish({ status: 'ok' });
-                    return null;
-                  }
-                  return resp
-                    .json()
-                    .catch(function () { return null; })
-                    .then(function (body) {
-                      var msg =
-                        (body && body.error && body.error.message) ||
-                        (isLogin
-                          ? 'Could not sign in with Meta.'
-                          : 'Could not connect your WhatsApp Business number.');
-                      finish({ status: 'error', message: msg });
-                    });
-                })
-                .catch(function () {
-                  finish({
-                    status: 'error',
-                    message: isLogin
-                      ? 'Network error while signing in.'
-                      : 'Network error while finishing WhatsApp signup.',
-                  });
-                });
+              submitCallback(code);
             },
             loginOpts
           );

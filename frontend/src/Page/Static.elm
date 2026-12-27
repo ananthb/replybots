@@ -16,7 +16,7 @@ login opts =
     div [ class "page page-login" ]
         [ h1 [] [ text "Sign in to replybots" ]
         , p [ class "page-sub" ]
-            [ text "Sign in with your WhatsApp Business account via Meta. There's no password to remember." ]
+            [ text "Sign in with your Meta account. There's no password to remember." ]
         , case opts.error of
             Just err ->
                 Ui.banner "error" err
@@ -31,10 +31,10 @@ login opts =
             ]
             [ text
                 (if opts.busy then
-                    "Connecting…"
+                    "Signing in…"
 
                  else
-                    "Continue with WhatsApp"
+                    "Sign in"
                 )
             ]
         , p [ class "fine-print" ]
