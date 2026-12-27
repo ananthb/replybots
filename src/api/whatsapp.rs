@@ -153,7 +153,7 @@ impl SignupView {
             .unwrap_or_default()
             .trim()
             .to_string();
-        Self::resolve_with_config(env, db, tenant_id, config_id).await
+        Self::resolve_with_config(env, db, tenant_id, config_id, "").await
     }
 
     /// Resolve Meta Sign-in config (`/auth/whatsapp/start`).
@@ -168,7 +168,7 @@ impl SignupView {
             .unwrap_or_default()
             .trim()
             .to_string();
-        Self::resolve_with_config(env, db, "", config_id).await
+        Self::resolve_with_config(env, db, "", config_id, "login:").await
     }
 
     async fn resolve_with_config(
@@ -176,6 +176,7 @@ impl SignupView {
         db: &D1Database,
         tenant_id: &str,
         config_id: String,
+        state_prefix: &str,
     ) -> Result<Option<SignupView>> {
         let app_id = env
             .var("META_APP_ID")
@@ -187,7 +188,7 @@ impl SignupView {
             return Ok(None);
         }
 
-        let state = generate_token()?;
+        let state = format!("{}{}", state_prefix, generate_token()?);
         save_signup_state(db, &state, tenant_id, 600).await?;
 
         Ok(Some(SignupView {

@@ -204,12 +204,20 @@
           '?client_id=' + encodeURIComponent(opts.appId) +
           '&redirect_uri=' + encodeURIComponent(redirectUri) +
           '&response_type=code' +
-          '&override_default_response_type=true' +
+          (isLogin ? '' : '&override_default_response_type=true') +
           (opts.configId
             ? '&config_id=' + encodeURIComponent(opts.configId)
             : '&scope=' + encodeURIComponent(fallbackScope)) +
           '&state=' + encodeURIComponent(opts.state);
         window.location.assign(url);
+      }
+
+      // Sign-in uses a standard OAuth 2.0 redirect so Meta's redirect_uri
+      // matches `/whatsapp/signup/callback` deterministically (and avoids
+      // JS SDK popup blockers and xd_arbiter redirect_uri mismatches).
+      if (isLogin) {
+        redirectToOAuth();
+        return;
       }
 
       function onMessage(event) {
