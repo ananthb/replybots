@@ -324,7 +324,7 @@ footer =
             ]
         , p [ class "footer-note" ]
             [ text "Message bodies pass through but are never stored. Only channel, direction, sender, recipient and timestamp are kept. Email support is available at "
-            , a [ href "mailto:support@calculon.tech" ] [ text "support@calculon.tech" ]
+            , a [ href "mailto:support@calculon.tech", attribute "data-no-tap-check" "" ] [ text "support@calculon.tech" ]
             , text ". Brought to you by "
             , a [ href "https://calculon.tech", attribute "data-no-tap-check" "" ] [ text "Calculon Tech" ]
             , text "."

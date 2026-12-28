@@ -616,7 +616,7 @@ featuresSection =
             , p []
                 [ Html.strong [] [ text "Email support: " ]
                 , text "Need a hand with setup, rules, or billing? Email support is available at "
-                , Html.a [ Html.Attributes.href "mailto:support@calculon.tech" ] [ text "support@calculon.tech" ]
+                , Html.a [ Html.Attributes.href "mailto:support@calculon.tech", attribute "data-no-tap-check" "" ] [ text "support@calculon.tech" ]
                 , text "."
                 ]
             , p []
@@ -659,7 +659,7 @@ pricingSection pricing =
             , li [] [ text "Purchased credits never expire." ]
             , li []
                 [ text "Email support is available at "
-                , Html.a [ Html.Attributes.href "mailto:support@calculon.tech" ] [ text "support@calculon.tech" ]
+                , Html.a [ Html.Attributes.href "mailto:support@calculon.tech", attribute "data-no-tap-check" "" ] [ text "support@calculon.tech" ]
                 , text "."
                 ]
             ]
