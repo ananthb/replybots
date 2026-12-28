@@ -657,6 +657,11 @@ pricingSection pricing =
                     )
                 ]
             , li [] [ text "Purchased credits never expire." ]
+            , li []
+                [ text "Email support is available at "
+                , Html.a [ Html.Attributes.href "mailto:support@calculon.tech" ] [ text "support@calculon.tech" ]
+                , text "."
+                ]
             ]
         ]
 
