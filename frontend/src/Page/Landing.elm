@@ -592,6 +592,13 @@ hero authBusy demo model =
               else
                 Html.a [ Html.Attributes.href "#pricing", class "btn btn-secondary btn-lg" ]
                     [ text "See pricing" ]
+            , Html.a
+                [ Html.Attributes.href "https://wa.me/916369283760"
+                , Html.Attributes.target "_blank"
+                , Html.Attributes.rel "noopener noreferrer"
+                , class "btn btn-secondary btn-lg"
+                ]
+                [ text "Chat on WhatsApp" ]
             ]
         , p [ class "hero-nudge" ]
             [ text "Verified Meta Tech Provider" ]

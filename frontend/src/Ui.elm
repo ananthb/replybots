@@ -319,6 +319,7 @@ footer =
             , li [] [ a [ Route.href Route.DataDeletion ] [ text "Data Deletion" ] ]
             , li [] [ a [ href "https://ananthb.github.io/replybots/" ] [ text "Docs" ] ]
             , li [] [ a [ href "mailto:support@calculon.tech" ] [ text "Email support" ] ]
+            , li [] [ a [ href "https://wa.me/916369283760", attribute "target" "_blank", attribute "rel" "noopener noreferrer" ] [ text "WhatsApp" ] ]
             , li [] [ a [ href "https://github.com/ananthb/replybots" ] [ text "Source (AGPL-3.0)" ] ]
             ]
         , p [ class "footer-note" ]
