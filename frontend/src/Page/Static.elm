@@ -172,7 +172,7 @@ calculonTechLink =
 
 supportEmailLink : Html msg
 supportEmailLink =
-    a [ href "mailto:support@replybots.io" ] [ text "support@replybots.io" ]
+    a [ href "mailto:support@calculon.tech" ] [ text "support@calculon.tech" ]
 
 
 para : String -> Html msg

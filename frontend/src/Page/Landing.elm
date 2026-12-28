@@ -592,6 +592,13 @@ hero authBusy demo model =
               else
                 Html.a [ Html.Attributes.href "#pricing", class "btn btn-secondary btn-lg" ]
                     [ text "See pricing" ]
+            , Html.a
+                [ Html.Attributes.href "https://wa.me/916369283760"
+                , Html.Attributes.target "_blank"
+                , Html.Attributes.rel "noopener noreferrer"
+                , class "btn btn-secondary btn-lg"
+                ]
+                [ text "Chat on WhatsApp" ]
             ]
         , p [ class "hero-nudge" ]
             [ text "Verified Meta Tech Provider" ]
@@ -601,29 +608,22 @@ hero authBusy demo model =
 featuresSection : Html Msg
 featuresSection =
     section [ id "features", class "landing-features" ]
-        [ Ui.sectionTitle "Features"
-        , div [ class "feature-list" ]
-            [ featureCard "AI-generated replies"
-                "One built-in bot prompt handles everyday customer questions and hands off to a human when it shouldn't decide alone."
-            , featureCard "Static replies for simple questions"
-                "Set a natural-language match rule for common questions. High-confidence matches send your preset reply; anything uncertain falls back to AI."
-            , featureCard "Burst message batching"
-                "Wait 0 to 30 seconds for customers who send multiple short messages in a row, so they get one coherent reply instead of three."
-            , featureCard "Conversation session window"
-                "Configure the idle gap, handoff cooldown, and recent message context so threads stay relevant without repeating stale history."
-            , featureCard "AI safety & guardrails"
-                "Every reply passes through AI safety and prompt-injection guardrails designed to stop off-topic drift and unauthorized promises."
-            , featureCard "Metadata-only privacy"
-                "Customer message text passes through in memory to produce a reply and is never stored in our database — only channel, direction, sender, recipient, and timestamp are kept."
+        [ div [ class "card" ]
+            [ p []
+                [ Html.strong [] [ text "Transparent pricing: " ]
+                , text "Pay only for replies sent (1 credit = 1 WhatsApp reply). No subscriptions, no per-seat fees, and credits never expire."
+                ]
+            , p []
+                [ Html.strong [] [ text "Email support: " ]
+                , text "Need a hand with setup, rules, or billing? Email support is available at "
+                , Html.a [ Html.Attributes.href "mailto:support@calculon.tech", attribute "data-no-tap-check" "" ] [ text "support@calculon.tech" ]
+                , text "."
+                ]
+            , p []
+                [ Html.strong [] [ text "Fast onboarding: " ]
+                , text "Connect your existing WhatsApp Business number via Meta Embedded Signup in minutes — keep your number, your chat history, and your WhatsApp Business App."
+                ]
             ]
-        ]
-
-
-featureCard : String -> String -> Html Msg
-featureCard title body =
-    div [ class "feature" ]
-        [ h3 [] [ text title ]
-        , p [] [ text body ]
         ]
 
 
@@ -657,6 +657,11 @@ pricingSection pricing =
                     )
                 ]
             , li [] [ text "Purchased credits never expire." ]
+            , li []
+                [ text "Email support is available at "
+                , Html.a [ Html.Attributes.href "mailto:support@calculon.tech", attribute "data-no-tap-check" "" ] [ text "support@calculon.tech" ]
+                , text "."
+                ]
             ]
         ]
 
