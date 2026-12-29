@@ -13,7 +13,7 @@ use crate::helpers::now_iso;
 use crate::storage;
 use crate::types::{CreditEntry, CreditSource, TenantBilling};
 
-pub const MIN_CREDITS: i64 = 100;
+pub const MIN_CREDITS: i64 = 10_000;
 pub const MAX_CREDITS: i64 = 100_000;
 pub const DEFAULT_CURRENCY: &str = "INR";
 
