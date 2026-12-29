@@ -14,7 +14,7 @@ use crate::storage;
 use crate::types::{CreditEntry, CreditSource, TenantBilling};
 
 pub const MIN_CREDITS: i64 = 10_000;
-pub const MAX_CREDITS: i64 = 100_000;
+pub const MAX_CREDITS: i64 = 1_000_000;
 pub const DEFAULT_CURRENCY: &str = "INR";
 
 /// Per-reply rate in milli-minor units (1/1000 of paise / cents).
