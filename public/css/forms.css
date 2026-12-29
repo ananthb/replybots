@@ -19,6 +19,7 @@
   line-height: 1.45;
 }
 .field textarea { resize: vertical; min-height: 120px; }
+.field textarea.bot-prompt-textarea { min-height: 260px; }
 .field input:focus, .field textarea:focus, .field select:focus, .demo-input:focus {
   outline: none;
   border-color: var(--accent);

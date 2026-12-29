@@ -138,7 +138,7 @@ pub fn strip_repeated_handoff_notice(raw: &str) -> String {
 }
 
 /// Maximum length (in Unicode scalar values) of a Reply Bot's single `"user"` prompt.
-pub const MAX_BOT_PROMPT: usize = 600;
+pub const MAX_BOT_PROMPT: usize = 5000;
 
 /// Maximum length (in Unicode scalar values) of a canned-reply match rule.
 pub const MAX_MATCH_RULE: usize = 300;
@@ -491,7 +491,7 @@ mod tests {
         assert!(!custom.contains("Nutmeg & Crumb Bakery"));
         assert!(custom.chars().count() <= MAX_BOT_PROMPT);
 
-        let too_long = "X".repeat(200);
+        let too_long = "X".repeat(MAX_BOT_PROMPT);
         assert_eq!(default_bot_prompt_for(&too_long), DEFAULT_BOT_PROMPT);
     }
 

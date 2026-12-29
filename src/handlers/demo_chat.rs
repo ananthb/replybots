@@ -89,7 +89,7 @@ fn resolve_and_validate_config(
         .unwrap_or(persona.prompt)
         .to_string();
     if bot_prompt.chars().count() > prompt::MAX_BOT_PROMPT {
-        return Err("Bot prompt must be 600 characters or fewer.");
+        return Err("Bot prompt must be 5000 characters or fewer.");
     }
 
     let rules = match parsed.rules.as_ref() {
@@ -384,7 +384,7 @@ mod tests {
         req_prompt.bot_prompt = Some("a".repeat(prompt::MAX_BOT_PROMPT + 1));
         assert_eq!(
             resolve_and_validate_config(&req_prompt, persona),
-            Err("Bot prompt must be 600 characters or fewer.")
+            Err("Bot prompt must be 5000 characters or fewer.")
         );
 
         let mut req_rule = base_req("front-desk");

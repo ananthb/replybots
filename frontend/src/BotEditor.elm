@@ -31,6 +31,11 @@ type alias Config =
     }
 
 
+maxPromptLength : Int
+maxPromptLength =
+    5000
+
+
 maxRules : Int
 maxRules =
     10
@@ -41,8 +46,8 @@ on the first invalid field, or `Nothing` when ready to save/send.
 -}
 validate : { a | botPrompt : String, rules : List StaticRule } -> Maybe String
 validate config =
-    if String.length config.botPrompt > 600 then
-        Just "Bot persona prompt must be 600 characters or fewer."
+    if String.length config.botPrompt > maxPromptLength then
+        Just "Bot persona prompt must be 5000 characters or fewer."
 
     else if List.length config.rules > maxRules then
         Just "You can add up to 10 static rules."
@@ -171,18 +176,19 @@ promptField args =
             String.length config.botPrompt
 
         promptError =
-            if promptLen > 600 then
-                Just "Bot persona prompt must be 600 characters or fewer."
+            if promptLen > maxPromptLength then
+                Just "Bot persona prompt must be 5000 characters or fewer."
 
             else
                 Nothing
     in
     div [ class "field" ]
-        [ label [ for promptId ] [ text "Bot persona prompt (up to 600 chars)" ]
+        [ label [ for promptId ] [ text "Bot persona prompt (up to 5000 chars)" ]
         , textarea
             [ id promptId
             , name promptId
-            , rows 4
+            , class "bot-prompt-textarea"
+            , rows 12
             , value config.botPrompt
             , onInput (\v -> args.onChange { config | botPrompt = v })
             ]
@@ -196,7 +202,7 @@ promptField args =
         , p [ class "hint" ]
             [ text
                 (String.fromInt promptLen
-                    ++ "/600 chars · All replies from a bot share the same system prompt."
+                    ++ "/5000 chars · All replies from a bot share the same system prompt."
                 )
             ]
         ]
