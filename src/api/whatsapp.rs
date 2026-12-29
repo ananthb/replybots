@@ -419,7 +419,7 @@ pub async fn handle(mut req: Request, env: Env, rest: &[&str]) -> Result<Respons
             if let Some(raw_prompt) = reply_src.get("bot_prompt").and_then(|v| v.as_str()) {
                 let bp = raw_prompt.trim().to_string();
                 if bp.chars().count() > crate::prompt::MAX_BOT_PROMPT {
-                    return super::invalid("Bot prompt must be 600 characters or fewer.");
+                    return super::invalid("Bot prompt must be 5000 characters or fewer.");
                 }
                 account.auto_reply.bot_prompt = if bp.is_empty() {
                     let onboarding = get_onboarding(&db, &tenant_id).await.unwrap_or_default();
