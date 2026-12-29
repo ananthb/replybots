@@ -20,8 +20,8 @@ pub const DEFAULT_CURRENCY: &str = "INR";
 /// Per-reply rate in milli-minor units (1/1000 of paise / cents).
 pub fn unit_price_milli(currency: &str) -> i64 {
     match currency.trim().to_ascii_uppercase().as_str() {
-        "INR" => 10_000, // ₹0.10 / reply
-        "USD" => 100,    // $0.001 / reply
+        "INR" => 1_000, // ₹0.01 (1 paise) / reply
+        "USD" => 10,    // $0.0001 ($0.10 per 1,000) / reply
         _ => 0,
     }
 }
@@ -34,6 +34,11 @@ pub fn calculate_total(credits: i64, milli_price: i64) -> i64 {
 /// Pure credit deduction step against an in-memory `TenantBilling` ledger.
 /// Returns `true` if the reply is allowed to proceed.
 pub(crate) fn deduct_one(billing: &mut TenantBilling, metered: bool, now: &str) -> bool {
+    if !metered {
+        billing.replies_used += 1;
+        return true;
+    }
+
     prune_expired_at(billing, now);
     sort_credits(billing);
 
@@ -46,7 +51,7 @@ pub(crate) fn deduct_one(billing: &mut TenantBilling, metered: bool, now: &str) 
         }
     }
 
-    if !deducted && metered {
+    if !deducted {
         billing.credits.retain(|e| e.amount > 0);
         return false;
     }
@@ -220,21 +225,21 @@ mod tests {
 
     #[test]
     fn test_calculate_total() {
-        assert_eq!(calculate_total(1, 10_000), 10);
-        assert_eq!(calculate_total(100, 10_000), 1000); // ₹10.00
-        assert_eq!(calculate_total(500, 10_000), 5000); // ₹50.00
+        assert_eq!(calculate_total(1, 1_000), 1); // ₹0.01 (1 paise)
+        assert_eq!(calculate_total(100, 1_000), 100); // ₹1.00
+        assert_eq!(calculate_total(500, 1_000), 500); // ₹5.00
 
-        assert_eq!(calculate_total(1, 100), 0);
-        assert_eq!(calculate_total(5, 100), 1);
-        assert_eq!(calculate_total(500, 100), 50);
-        assert_eq!(calculate_total(1000, 100), 100);
+        assert_eq!(calculate_total(1, 10), 0);
+        assert_eq!(calculate_total(50, 10), 1); // $0.01
+        assert_eq!(calculate_total(1000, 10), 10); // $0.10
+        assert_eq!(calculate_total(10_000, 10), 100); // $1.00
     }
 
     #[test]
     fn unit_price_milli_matches_supported_currencies() {
-        assert_eq!(unit_price_milli(DEFAULT_CURRENCY), 10_000);
-        assert_eq!(unit_price_milli("INR"), 10_000);
-        assert_eq!(unit_price_milli("usd"), 100);
+        assert_eq!(unit_price_milli(DEFAULT_CURRENCY), 1_000);
+        assert_eq!(unit_price_milli("INR"), 1_000);
+        assert_eq!(unit_price_milli("usd"), 10);
         assert_eq!(unit_price_milli("EUR"), 0);
     }
 }
