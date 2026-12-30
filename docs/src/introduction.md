@@ -16,5 +16,5 @@ It supports two reply modes per WhatsApp Business number:
 ## Links
 
 - Hosted SaaS: [https://replybots.io](https://replybots.io)
-- Source repository: [https://github.com/ananthb/replybots](https://github.com/ananthb/replybots)
+- Source repository: [https://github.com/calculon-tech/replybots](https://github.com/calculon-tech/replybots)
 - Rust API reference (`cargo doc`): [/api/replybots/index.html](/api/replybots/index.html)

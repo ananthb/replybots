@@ -120,33 +120,6 @@ enabled = true
 invocation_logs = true
 
 # ============================================================================
-# Preview environment bindings for Cloudflare Workers Builds PR previews.
-# ============================================================================
-[previews.vars]
-ENVIRONMENT = "preview"
-PREVIEW_ACCESS_ISSUER = "https://kedi-dev.cloudflareaccess.com"
-PREVIEW_ACCESS_AUDIENCE = "8b6c213e61404dafe1c7563d50093459f4cd5bc67f08d2ffae4b028c7d5741cf"
-
-[[previews.d1_databases]]
-binding = "DB"
-database_name = "replybots-preview"
-database_id = "aad6c801-b659-4beb-9b2c-1fb4b6972ce3"
-
-[[previews.send_email]]
-name = "EMAIL"
-
-[previews.ai]
-binding = "AI"
-
-[[previews.analytics_engine_datasets]]
-binding = "EVENTS"
-dataset = "replybots_events_preview"
-
-[[previews.durable_objects.bindings]]
-name = "TENANT_EVENTS"
-class_name = "TenantEventsDO"
-
-# ============================================================================
 # Secrets the worker reads (set via `wrangler secret put`):
 #   WHATSAPP_ACCESS_TOKEN         System user token for WhatsApp Graph API calls
 #   NOTIFY_WHATSAPP_ACCESS_TOKEN  Optional token for the admin alert sender (falls back to WHATSAPP_ACCESS_TOKEN)
