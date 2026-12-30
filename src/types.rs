@@ -594,7 +594,7 @@ pub struct NotificationConfig {
     pub handoff_email: bool,
     #[serde(default)]
     pub emails: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub handoff_whatsapp: bool,
     #[serde(default)]
     pub whatsapp_frequency: Option<NotificationFrequency>,
@@ -625,7 +625,7 @@ impl Default for NotificationConfig {
             enabled: true,
             handoff_email: true,
             emails: Vec::new(),
-            handoff_whatsapp: false,
+            handoff_whatsapp: true,
             whatsapp_frequency: None,
             last_whatsapp_digest_at: None,
             handoff_web_push: true,
@@ -1105,7 +1105,11 @@ mod tests {
         let def = NotificationConfig::default();
         assert!(def.enabled);
         assert!(def.handoff_email);
-        assert!(!def.handoff_whatsapp);
+        assert!(def.handoff_whatsapp);
+        assert_eq!(
+            def.effective_whatsapp_frequency(),
+            NotificationFrequency::Instant
+        );
         assert!(def.handoff_web_push);
 
         let legacy = r#"{"handoff_email":false,"handoff_whatsapp":true,"whatsapp_phones":["+919710946563"]}"#;

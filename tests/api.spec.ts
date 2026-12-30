@@ -399,7 +399,7 @@ test.describe('authenticated tenant flows', () => {
     const s0 = await settingsGet.json();
     expect(s0.notifications.enabled).toBe(true);
     expect(s0.notifications.handoff_email).toBe(true);
-    expect(s0.notifications.handoff_whatsapp).toBe(false);
+    expect(s0.notifications.handoff_whatsapp).toBe(true);
     expect(s0.notifications.handoff_web_push).toBe(true);
     expect(s0.notifications.whatsapp_phones).toBeUndefined();
     expect(typeof s0.notifications.whatsapp_notify_available).toBe('boolean');
