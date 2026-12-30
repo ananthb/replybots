@@ -317,10 +317,10 @@ footer =
             , li [] [ a [ Route.href Route.Terms ] [ text "Terms" ] ]
             , li [] [ a [ Route.href Route.Privacy ] [ text "Privacy" ] ]
             , li [] [ a [ Route.href Route.DataDeletion ] [ text "Data Deletion" ] ]
-            , li [] [ a [ href "https://ananthb.github.io/replybots/" ] [ text "Docs" ] ]
+            , li [] [ a [ href "https://calculon-tech.github.io/replybots/" ] [ text "Docs" ] ]
             , li [] [ a [ href "mailto:support@calculon.tech" ] [ text "Email support" ] ]
             , li [] [ a [ href "https://wa.me/916369283760", attribute "target" "_blank", attribute "rel" "noopener noreferrer" ] [ text "WhatsApp" ] ]
-            , li [] [ a [ href "https://github.com/ananthb/replybots" ] [ text "Source (AGPL-3.0)" ] ]
+            , li [] [ a [ href "https://github.com/calculon-tech/replybots" ] [ text "Source (AGPL-3.0)" ] ]
             ]
         , p [ class "footer-note" ]
             [ text "Message bodies pass through but are never stored. Only channel, direction, sender, recipient and timestamp are kept. Email support is available at "

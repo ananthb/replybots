@@ -6,9 +6,9 @@
 
 Automatic WhatsApp replies for small businesses. Answers in your voice with the built-in core persona, and hands the conversation to a person the moment it shouldn't decide alone.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ananthb/replybots)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/calculon-tech/replybots)
 
-**[Hosted SaaS (replybots.io)](https://replybots.io)** · **[Documentation](https://ananthb.github.io/replybots/)**
+**[Hosted SaaS (replybots.io)](https://replybots.io)** · **[Documentation](https://calculon-tech.github.io/replybots/)**
 
 ## Features
 
@@ -45,7 +45,7 @@ Then open http://localhost:8787.
 
 ## Deploy
 
-See the **[Self-hosting guide](https://ananthb.github.io/replybots/self-hosting.html)** (built from `docs/` with [mdBook](https://rust-lang.github.io/mdBook/)).
+See the **[Self-hosting guide](https://calculon-tech.github.io/replybots/self-hosting.html)** (built from `docs/` with [mdBook](https://rust-lang.github.io/mdBook/)).
 
 ## License
 

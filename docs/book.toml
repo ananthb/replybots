@@ -10,5 +10,5 @@ build-dir = "book"
 [output.html]
 default-theme = "light"
 preferred-dark-theme = "ayu"
-git-repository-url = "https://github.com/ananthb/replybots"
+git-repository-url = "https://github.com/calculon-tech/replybots"
 additional-css = ["theme/custom.css"]
