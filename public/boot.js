@@ -424,32 +424,66 @@
   }
 
   // Browser notifications for incoming customer handovers.
+  var notificationPromptedKey = 'replybots_notification_prompted';
+
+  function wasNotificationPrompted() {
+    try {
+      return !!(window.localStorage && window.localStorage.getItem(notificationPromptedKey) === '1');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function markNotificationPrompted() {
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(notificationPromptedKey, '1');
+      }
+    } catch (e) {
+      // Ignore storage failures (private mode / disabled storage).
+    }
+  }
+
+  function promptNotificationPermission() {
+    if (typeof window.Notification === 'undefined') {
+      app.ports.notificationPermissionChanged.send('unsupported');
+      return;
+    }
+    markNotificationPrompted();
+    try {
+      var res = window.Notification.requestPermission();
+      if (res && typeof res.then === 'function') {
+        res
+          .then(function (perm) {
+            app.ports.notificationPermissionChanged.send(perm || 'default');
+          })
+          .catch(function () {
+            app.ports.notificationPermissionChanged.send(
+              window.Notification.permission || 'default'
+            );
+          });
+      } else {
+        app.ports.notificationPermissionChanged.send(
+          res || window.Notification.permission || 'default'
+        );
+      }
+    } catch (e) {
+      app.ports.notificationPermissionChanged.send('denied');
+    }
+  }
+
   if (app.ports.requestNotificationPermission && app.ports.notificationPermissionChanged) {
     app.ports.requestNotificationPermission.subscribe(function () {
-      if (typeof window.Notification === 'undefined') {
-        app.ports.notificationPermissionChanged.send('unsupported');
-        return;
-      }
-      try {
-        var res = window.Notification.requestPermission();
-        if (res && typeof res.then === 'function') {
-          res
-            .then(function (perm) {
-              app.ports.notificationPermissionChanged.send(perm || 'default');
-            })
-            .catch(function () {
-              app.ports.notificationPermissionChanged.send(
-                window.Notification.permission || 'default'
-              );
-            });
-        } else {
-          app.ports.notificationPermissionChanged.send(
-            res || window.Notification.permission || 'default'
-          );
-        }
-      } catch (e) {
-        app.ports.notificationPermissionChanged.send('denied');
-      }
+      promptNotificationPermission();
+    });
+  }
+
+  if (app.ports.maybePromptNotificationPermission && app.ports.notificationPermissionChanged) {
+    app.ports.maybePromptNotificationPermission.subscribe(function () {
+      if (typeof window.Notification === 'undefined') return;
+      if (window.Notification.permission !== 'default') return;
+      if (wasNotificationPrompted()) return;
+      promptNotificationPermission();
     });
   }
 

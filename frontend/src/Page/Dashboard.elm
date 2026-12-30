@@ -81,8 +81,8 @@ emptySettingsForm =
     , idleGap = ""
     , history = ""
     , handoffEmail = False
-    , handoffWhatsapp = False
-    , whatsappFrequency = "off"
+    , handoffWhatsapp = True
+    , whatsappFrequency = "instant"
     , handoffWebPush = True
     , locale = ""
     , currency = ""
@@ -872,6 +872,15 @@ update msg model =
                 )
 
         GotSettings result ->
+            let
+                promptCmd =
+                    case result of
+                        Success settings ->
+                            maybePromptWebPush model settings
+
+                        _ ->
+                            Cmd.none
+            in
             ( { model
                 | settings = result
                 , settingsForm =
@@ -882,7 +891,7 @@ update msg model =
                         _ ->
                             model.settingsForm
               }
-            , Cmd.none
+            , promptCmd
             )
 
         SetNotificationEmail idx val ->
@@ -1127,7 +1136,7 @@ update msg model =
                         , settingsForm = formFromSettings settings
                         , notice = Just ( "success", "Saved." )
                       }
-                    , Cmd.none
+                    , maybePromptWebPush model settings
                     )
 
                 Failure err ->
@@ -1158,6 +1167,15 @@ update msg model =
 
                 _ ->
                     ( model, Cmd.none )
+
+
+maybePromptWebPush : Model -> Api.SettingsView -> Cmd Msg
+maybePromptWebPush model settings =
+    if settings.notifications.enabled && settings.notifications.handoffWebPush && model.notificationPermission == "default" then
+        Ports.maybePromptNotificationPermission ()
+
+    else
+        Cmd.none
 
 
 webPushEnabled : Model -> Bool

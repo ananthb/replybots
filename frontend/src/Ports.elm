@@ -6,6 +6,7 @@ port module Ports exposing
     , decodeMetaSignupOutcome
     , decodeTenantEvent
     , incomingEvent
+    , maybePromptNotificationPermission
     , metaSignupOutcome
     , notificationPermissionChanged
     , openCheckout
@@ -75,6 +76,9 @@ port metaSignupOutcome : (E.Value -> msg) -> Sub msg
 {-| Browser notifications for incoming customer conversations and handovers.
 -}
 port requestNotificationPermission : () -> Cmd msg
+
+
+port maybePromptNotificationPermission : () -> Cmd msg
 
 
 port notificationPermissionChanged : (String -> msg) -> Sub msg

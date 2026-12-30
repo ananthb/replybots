@@ -390,7 +390,7 @@ test.describe('authenticated wizard and dashboard', () => {
 
     await expect(masterCheckbox).toBeChecked();
     await expect(handoffCheckbox).toBeChecked();
-    await expect(waCheckbox).not.toBeChecked();
+    await expect(waCheckbox).toBeChecked();
     await expect(webPushCheckbox).toBeChecked();
 
     await app(page).getByRole('button', { name: 'Stop all' }).click();
@@ -638,9 +638,11 @@ test.describe('authenticated wizard and dashboard', () => {
     await page.addInitScript(() => {
       const fired: Array<{ title: string; body: string; tag: string }> = [];
       (window as unknown as { __firedNotifications: typeof fired }).__firedNotifications = fired;
+      (window as unknown as { __permissionPrompts: number }).__permissionPrompts = 0;
       class FakeNotification {
         static permission = 'default';
         static requestPermission() {
+          (window as unknown as { __permissionPrompts: number }).__permissionPrompts += 1;
           FakeNotification.permission = 'granted';
           return Promise.resolve('granted');
         }
@@ -852,9 +854,17 @@ test.describe('authenticated wizard and dashboard', () => {
       });
     });
 
-    // 1. Bots tab renders per-number stats and Conversations badge count
+    // 1. Bots tab renders per-number stats and Conversations badge count, and auto-prompts browser notifications once
     await page.goto('/dashboard');
     await expect(app(page).locator('.tabs a', { hasText: 'Conversations (1)' })).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => ({
+          prompts: (window as unknown as { __permissionPrompts: number }).__permissionPrompts,
+          flag: window.localStorage.getItem('replybots_notification_prompted'),
+        })),
+      )
+      .toEqual({ prompts: 1, flag: '1' });
     const botCard = app(page).locator('.card', { hasText: 'Nutmeg Bakery' });
     await expect(botCard.locator('.bot-stat', { hasText: 'Active sessions' })).toContainText('3');
     await expect(botCard.locator('.bot-stat', { hasText: 'Credits used' })).toContainText('42');
@@ -887,9 +897,14 @@ test.describe('authenticated wizard and dashboard', () => {
     await app(page).getByRole('link', { name: 'Back to bots' }).click();
     await expect(page).toHaveURL(/\/dashboard$/);
 
-    // 5. Conversations tab: notifications bar + Test notification, grouping by number, badges, pagination, Show expired, resolve/reset
+    // 5. Conversations tab: after reload with permission still default and already prompted once,
+    // no second auto-prompt fires; manual Enable button + Test notification still work.
     await app(page).locator('.tabs a', { hasText: 'Conversations (1)' }).click();
     await expect(page).toHaveURL(/\/dashboard\/conversations$/);
+    const repromptCount = await page.evaluate(
+      () => (window as unknown as { __permissionPrompts: number }).__permissionPrompts,
+    );
+    expect(repromptCount).toBe(0);
     await expect(app(page).getByRole('button', { name: 'Enable browser notifications' })).toBeVisible();
     await app(page).getByRole('button', { name: 'Enable browser notifications' }).click();
     await expect(app(page).getByText('Browser notifications on')).toBeVisible();
